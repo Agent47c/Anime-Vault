@@ -130,7 +130,8 @@ class ConfirmedDownloads(unittest.TestCase):
         self.assertIn('4 files moved',download_library.move(plan))
         self.assertFalse(first.exists());self.assertFalse(second.exists())
         local=discovery.library_context(self.fid,1,continuous=False)['local']
-        self.assertEqual({Path(path) for path in local.values()},{folder/first.name,folder/second.name})
+        self.assertEqual({Path(path) for path in local.values()},
+                         {folder.resolve()/first.name,folder.resolve()/second.name})
 
     def test_separate_future_downloads_share_one_season_through_partial_moves(self):
         from app.core.library_health import episode_inventory

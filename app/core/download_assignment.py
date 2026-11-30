@@ -212,6 +212,7 @@ def register(item, files):
 def settle_folder(job, folder):
     """Keep one logical season while its future files occupy several locations."""
     import os
+    folder = Path(folder).resolve()
     with closing(db.get_connection()) as conn,conn:
         row=conn.execute('SELECT value FROM app_state WHERE key=?',('download.registered_files:'+job['id'],)).fetchone()
         ids=json.loads(row[0]) if row else []

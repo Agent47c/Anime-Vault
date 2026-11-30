@@ -349,11 +349,11 @@ def relocate(conn, source, target):
         if updated == paths:
             continue
         try:common = Path(os.path.commonpath([str(path.parent) for path in updated]))
-        except ValueError:common=Path(season['season_folder_path'])
+        except ValueError:common=Path(season['season_folder_path']).resolve()
         if conn.execute('SELECT 1 FROM app_state WHERE key=?',('download.scoped_inventory:'+str(season['id']),)).fetchone():
             # A logical season can temporarily span staging and its final folder.
             # Do not broaden its folder to a drive root during a partial move.
-            common=Path(season['season_folder_path'])
+            common=Path(season['season_folder_path']).resolve()
         def relative_or_absolute(path):
             try:return os.path.relpath(path,common).replace('\\','/')
             except ValueError:return str(path)
