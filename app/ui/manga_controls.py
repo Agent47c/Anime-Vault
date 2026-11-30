@@ -4,7 +4,7 @@ Only individual visible controls are decorated; no page rebuild or timer scans.
 Local styles are restored when returning to Sakura. Existing custom effects and
 effect-bearing ancestors are retained to avoid nested Qt source rendering bugs.
 """
-from PyQt5.QtCore import QObject,QEvent
+from PyQt5.QtCore import QObject,QDynamicPropertyChangeEvent,QEvent
 from PyQt5.QtWidgets import QPushButton,QToolButton,QComboBox,QLineEdit,QMessageBox
 
 
@@ -125,8 +125,12 @@ class MangaControls(QObject):
             self.busy=False
 
     def eventFilter(self,widget,event):
-        if event.type() in (QEvent.Show,QEvent.StyleChange):self.apply(widget)
-        elif event.type()==QEvent.DynamicPropertyChange and bytes(event.propertyName()) in (b'rated',b'ratingFilled'):
+        kind = event.type()
+        if kind in (QEvent.Show,QEvent.StyleChange):
+            self.apply(widget)
+        elif (kind == QEvent.DynamicPropertyChange
+              and isinstance(event,QDynamicPropertyChangeEvent)
+              and bytes(event.propertyName()) in (b'rated',b'ratingFilled')):
             self.apply(widget)
         return False
 

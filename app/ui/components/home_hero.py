@@ -57,7 +57,9 @@ class HomeHero(HeroResumeCard):
         self.current_fid=record['id'];self._resume_episode=path;self.title_label.set_full_text(record.get('display_title') or 'Anime')
         numbers=extract_episode_numbers(Path(path).name);self.sub_label.set_full_text(('Episode '+str(numbers[0])+' · ' if numbers else '')+Path(path).stem)
         self.resume_btn.setText(('Resume Episode '+str(numbers[0]) if numbers else 'Resume episode') if available else 'Episode unavailable locally');self.resume_btn.setEnabled(available)
-        if banner is not None:
+        if banner is None:
+            self._load_banner(record)
+        else:
             self._banner=QPixmap.fromImage(banner);self._scaled_banner_size=None;self.update()
         self.show()
     def update_playback(self,state):

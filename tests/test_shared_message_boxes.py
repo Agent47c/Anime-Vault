@@ -2,8 +2,8 @@ import unittest
 from unittest.mock import Mock, patch
 from PyQt5.QtCore import Qt,QTimer,QPoint,QPointF
 from PyQt5.QtGui import QWheelEvent
-from PyQt5.QtWidgets import QPushButton,QWidget
-from app.ui.components.message_boxes import AppMessageBox as QMessageBox
+from PyQt5.QtWidgets import QDialog,QDialogButtonBox,QPushButton,QVBoxLayout,QWidget
+from app.ui.components.message_boxes import AppMessageBox as QMessageBox, install
 from PyQt5.QtTest import QTest
 import test_ui_regressions as support
 from app.ui.theme import apply_theme
@@ -14,6 +14,25 @@ class MessageBoxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):support.Regressions.setUpClass.__func__(cls)
     def tearDown(self):apply_theme(self.app,'dark');support.Regressions.tearDown(self)
+
+    def test_theme_refresh_styles_plain_dialog_using_its_button_box_roles(self):
+        apply_theme(self.app,'manga_light')
+        dialog = QDialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog.setObjectName('app_message_box')
+        dialog.setProperty('stableAlert',True)
+        actions = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        QVBoxLayout(dialog).addWidget(actions)
+        actions.accepted.connect(dialog.accept)
+        install(self.app)
+        dialog.show()
+        apply_theme(self.app,'manga_dark')
+        ok = actions.button(QDialogButtonBox.Ok)
+        cancel = actions.button(QDialogButtonBox.Cancel)
+        self.assertIn('border:1px solid',ok.styleSheet())
+        self.assertNotEqual(ok.styleSheet(),cancel.styleSheet())
+        QTest.mouseClick(ok,Qt.LeftButton)
+        self.assertEqual(dialog.result(),QDialog.Accepted)
 
     def test_ok_stays_visible_and_clickable_on_hover_press_and_theme_switch(self):
         apply_theme(self.app,'manga_light')

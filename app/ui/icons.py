@@ -15,6 +15,7 @@ def app_icon():
 
 _PATHS = {
     "lock": "M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3",
+    "phone": "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2 M11 18h2",
     "more": "M12 4h.01 M12 12h.01 M12 20h.01",
     "chevron-down": "M6 9l6 6 6-6",
     "chevron-right": "M9 6l6 6-6 6",

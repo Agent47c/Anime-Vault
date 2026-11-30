@@ -46,6 +46,36 @@ class ConfirmedDownloads(unittest.TestCase):
         self.assertTrue(file.exists());self.assertTrue(second.exists())
         with closing(db.get_connection()) as conn:self.assertFalse(conn.execute('SELECT 1 FROM physical_files').fetchone())
 
+    def test_unmapped_completed_pack_is_confirmed_without_redownloading_then_moves(self):
+        from unittest.mock import Mock
+        from app.core import download_queue
+        first,job=self.job(number=177,logical=7)
+        second=first.with_name('Second video without an episode.mkv');second.write_bytes(b'video two')
+        root=Path(self.temp.name)/'library';root.mkdir();db.add_watched_directory(str(root))
+        job.update(engine='builtin',selection_confirmed=True,status='Downloading')
+        db.set_state('downloads.settings',json.dumps({**downloads.DEFAULTS,'enabled':True}))
+        downloads._save_jobs([job])
+        adapter=Mock()
+        adapter.snapshot.return_value=dict(status='Complete',complete=True,progress=1,
+            files=[dict(name=path.name,size=path.stat().st_size,priority=1,progress=1) for path in (first,second)])
+        with patch('app.core.builtin_torrents.engine',return_value=adapter):
+            downloads.poll()
+            plan=download_library.preview()
+            self.assertFalse(plan['rows']);pending=plan['pending'][0]
+            self.assertTrue(pending['review']);self.assertFalse(pending['verify'])
+            self.assertEqual(set(pending['files']),{first.name,second.name})
+            self.assertEqual(pending['suggestions'][first.name],[7])
+            with self.assertRaisesRegex(ValueError,'Confirm the episode assignments'):
+                download_queue.action(job['id'],'retry')
+            downloads.confirm_pack_episodes(job['id'],{first.name:[7],second.name:[8]})
+            items,changed=downloads.poll()
+            self.assertTrue(changed);self.assertTrue(items[0]['indexed']);adapter.recheck.assert_not_called()
+        plan=download_library.preview()
+        self.assertEqual(len(plan['rows']),2)
+        with patch('app.core.builtin_torrents.engine',return_value=adapter):
+            self.assertIn('2 files moved',download_library.move(plan))
+        self.assertEqual(set(discovery.library_context(self.fid,2,continuous=False)['local']),{'EPISODE:S2:7','EPISODE:S2:8'})
+
     def test_next_search_uses_confirmed_source_and_logical_numbers(self):
         _,job=self.job();downloads._save_jobs([job])
         next=assignment.next_search(self.fid)
@@ -72,6 +102,35 @@ class ConfirmedDownloads(unittest.TestCase):
         downloads._index_completed(job,[file,second])
         context=discovery.library_context(self.fid,2,continuous=False)
         self.assertEqual(set(context['local']),{'EPISODE:S2:7','EPISODE:S2:8'})
+
+    def test_nested_pack_moves_into_one_confirmed_season_and_ignores_padding(self):
+        source,job=self.job(number=1,logical=1)
+        base=source.parent
+        nested=base/'Series torrent'/'Season 1'
+        nested.mkdir(parents=True)
+        first=source.rename(nested/source.name)
+        second=nested/'Black Clover - 02.mkv';second.write_bytes(b'second video')
+        sub=nested/'Subtitles'/'Black Clover - 02.ass';sub.parent.mkdir();sub.write_bytes(b'subtitle')
+        notes=nested.parent/'Readme.txt';notes.write_bytes(b'release notes')
+        entries=[dict(name=path.relative_to(base).as_posix(),size=path.stat().st_size,progress=1)
+                 for path in (first,second,sub,notes)]
+        padding=dict(name='Series torrent/.pad/512',size=512,progress=0,padding=True)
+        job.update(season=1,episode_keys=['EPISODE:S1:1','EPISODE:S1:2'],source_episodes=[1,2],
+                   status='Indexed',indexed=True,desired='cancelled')
+        files=downloads._completed_files(job,{'save_path':str(base)},entries+[padding])
+        downloads._index_completed(job,files)
+        # Older completed downloads may still have unmarked padding entries.
+        job['download_files']=downloads._file_inventory(entries+[dict(padding,padding=False)])
+        downloads._save_jobs([job])
+        root=Path(self.temp.name)/'library';root.mkdir()
+        plan=download_library.preview(str(root))
+        folder=root/'One Piece'/'Season 01'
+        self.assertEqual({Path(row['target']) for row in plan['rows']},
+                         {folder/first.name,folder/second.name,folder/'Subtitles'/sub.name,folder/notes.name},plan['notes'])
+        self.assertIn('4 files moved',download_library.move(plan))
+        self.assertFalse(first.exists());self.assertFalse(second.exists())
+        local=discovery.library_context(self.fid,1,continuous=False)['local']
+        self.assertEqual({Path(path) for path in local.values()},{folder/first.name,folder/second.name})
 
     def test_separate_future_downloads_share_one_season_through_partial_moves(self):
         from app.core.library_health import episode_inventory

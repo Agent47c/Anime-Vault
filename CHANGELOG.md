@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.3.4 — 30 November 2026
+
+- Run the Chrome connection from a separate per-user executable so it releases the installed desktop files for upgrades.
+- Automatically update existing Chrome bridge registrations on the first desktop launch.
+
+## 1.3.3 — 30 November 2026
+
+- Keep Continue Watching on the last regular anime while desktop 18+ visibility is off, including after Android sync.
+
+## 1.3.2 — 30 November 2026
+
+- Bound the wait for the background download helper during Exit completely and show when Anime Vault is still shutting down.
+
+## 1.3.1 — 30 November 2026
+
+- Check Python extension modules and core program files for locks before a Windows upgrade starts copying files.
+
+## 1.3.0 — 30 November 2026
+
+- Prepare verified offline video and text-subtitle copies for paired Android phones.
+- Accept queued offline playback checkpoints while preserving more recent playback positions.
+
+## 1.2.9 — 30 November 2026
+
+- Restore previously removed titles when added again from release discovery on Windows or Android. Keep their watch history, notes, and file associations.
+
+## 1.2.8 — 30 November 2026
+
+- Keep alert buttons visible and clickable when Qt refreshes the dialog through a generic window wrapper.
+- Handle Manga theme events safely while windows are opening and controls are being restyled.
+- Keep the Windows mobile HTTPS listener responsive when a phone abruptly closes a connection.
+
+## 1.2.7 — 29 November 2026
+
+- Produce four-second segments for mobile streaming and report when the PC has finished encoding the episode, including while playback is paused.
+- Include artwork visibility information in Browse, Calendar, and Downloads so the phone can cache confirmed non-adult artwork.
+
+## 1.2.6 — 29 November 2026
+
+- Provide the English and Romaji titles from the desktop library so the Android download form can prefill either title or search both.
+
+## 1.2.5 — 29 November 2026
+
+- Add the Windows side of the local Android connection, including QR pairing, compatible streaming, audio and subtitle tracks, and shared playback progress.
+- Resume the episode recorded by the desktop library when older mobile playback records point to a different file.
+- Install updates into the existing Windows program folder and retain the user's library profile. New installations can choose their program folder.
+
+## 1.2.4 — 28 November 2026
+
+- Keep pending import notices visible when a metadata refresh finds no newer event, until the notice is dismissed or the title is downloaded.
+- Move verified files from nested season packs into the confirmed season folder, preserving filenames and skipping torrent padding.
+- Show unverified transfers in the completed-download review with a recheck action. Open download folders at the actual video location and align the Downloads action buttons.
+- Keep transfers visible during verification and let users confirm per-file episode assignments for completed season packs without re-downloading them.
+- Mark adult transfers with an **18+** label and hide them from Downloads when adult library visibility is off. The transfers and their files are retained.
+
 ## 1.2.3 — 28 November 2026
 
 - Browse past and upcoming premieres using inclusive custom date ranges in New Anime Releases. The calendar pickers show separate month and year selectors, previous and next arrows, and a full day grid in all four themes.

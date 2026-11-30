@@ -183,7 +183,7 @@ def _completed_files(item,info,entries):
     from app.config import VIDEO_EXTENSIONS
     files=[]
     for entry in entries:
-        if entry.get('priority',1)==0:
+        if entry.get('padding') or entry.get('priority',1)==0:
             continue
         path=(target/entry['name']).resolve()
         if path==target or target not in path.parents:
@@ -200,6 +200,11 @@ def _completed_files(item,info,entries):
     return files
 
 
+def _file_inventory(entries):
+    return [dict(name=entry['name'],size=entry['size'],priority=entry.get('priority',1),
+                 padding=entry.get('padding',False)) for entry in entries]
+
+
 def poll(cancelled=lambda:False):
     """Worker-only polling; completed jobs are idempotent across restarts."""
     with _lock:
@@ -207,6 +212,7 @@ def poll(cancelled=lambda:False):
             return jobs(),False
         config=settings();items=jobs();changed=False
         from app.core.download_queue import check_completed_files
+        from app.core.download_assignment import EpisodeAssignmentError
         for item in items: check_completed_files(item)
         if not config['enabled']:
             return items,False
@@ -222,14 +228,17 @@ def poll(cancelled=lambda:False):
                 try:
                     snapshot=adapter.snapshot(item)
                     item['submission_confirmed']=True
-                    if snapshot.get('files'):item['download_files']=[dict(name=e['name'],size=e['size'],priority=e.get('priority',1)) for e in snapshot['files']]
+                    if snapshot.get('files'):item['download_files']=_file_inventory(snapshot['files'])
                     item.update({k:v for k,v in snapshot.items() if k not in ('files','complete')})
                     if snapshot.get('complete') and not item.get('indexed'):
-                        item['download_files']=[dict(name=e['name'],size=e['size'],priority=e.get('priority',0)) for e in snapshot['files']]
                         files=_completed_files(item,{'save_path':item['destination']},snapshot['files'])
+                        item['payload_verified']=True
                         _index_completed(item,files)
+                        item.pop('assignment_required',None)
                         item['indexed']=True;changed=True
                         adapter.snapshot(item)  # Apply the completed seeding policy.
+                except EpisodeAssignmentError as error:
+                    item.update(assignment_required=True,status='Needs review: '+str(error),retry_after=time.time()+30)
                 except Exception as error:
                     item.update(status='Needs review: '+str(error),retry_after=time.time()+30)
             adapter.save()
@@ -256,6 +265,38 @@ def poll(cancelled=lambda:False):
                 _save_jobs(items)
             items=jobs()
         return items,changed
+
+
+def confirm_pack_episodes(identifier, assignments):
+    """Save per-file episode bindings for an existing download without restarting it."""
+    from app.core.download_assignment import needs_episode_assignment, selected_pack_files
+    with _lock:
+        items=jobs()
+        item=next((job for job in items if job['id']==identifier),None)
+        if not item or not needs_episode_assignment(item):
+            raise ValueError('This download no longer needs episode assignments. Refresh the move review.')
+        entries=item.get('download_files') or []
+        selected=item.get('selected_files')
+        selected=set(selected if selected is not None else (i for i,e in enumerate(entries) if e.get('priority',1)>0))
+        videos=selected_pack_files(item)
+        if not assignments or set(assignments)-videos.keys():
+            raise ValueError('Assign at least one video from the current download.')
+        previous=item.get('episode_keys') or []
+        prefix=(previous[0].rsplit(':',1)[0] if previous else
+                'EPISODE:ABS' if item.get('continuous') else f"EPISODE:S{item.get('season') or 1}")
+        bindings={name:[f'{prefix}:{number}' for number in numbers] for name,numbers in assignments.items()}
+        keys=[key for group in bindings.values() for key in group]
+        if not keys or any(not numbers or any(type(n) is not int or not 1<=n<=9999 for n in numbers) for numbers in assignments.values()) or len(keys)!=len(set(keys)):
+            raise ValueError('Enter valid episode numbers and assign each episode only once.')
+        source=item.get('source_episodes') or []
+        known=dict(zip(previous,source)) if len(previous)==len(source) else {}
+        item.update(file_bindings=bindings,episode_keys=keys,
+                    source_episodes=[known[key] for key in keys] if all(key in known for key in keys) else [],
+                    selected_files=sorted((selected-set(videos.values()))|{videos[name] for name in assignments}),
+                    status='Waiting to index confirmed episodes')
+        for key in ('retry_after','assignment_required','duplicate_action','replacement_files'):
+            item.pop(key,None)
+        _save_jobs(items)
 
 
 def _index_completed(item,files):
@@ -314,7 +355,7 @@ def _add_builtin(fid,source,season,origin,config,context=None,source_identity=No
     title=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',series['display_title']).strip(' .')[:100] or 'Anime'
     root=Path(config['destination']).resolve()/(title+'-'+identifier[:10])
     target=root/(season_folder_name(season) if season else 'Episodes')
-    item={'id':identifier,'engine':'builtin','origin':origin,'fid':fid,'series_id':series_id,'title':series['display_title'],
+    item={'id':identifier,'engine':'builtin','origin':origin,'fid':fid,'series_id':series_id,'title':series['display_title'],'is_adult':bool(series.get('is_adult')),
           'root':str(root),'destination':str(target),'status':'Fetching torrent metadata','progress':0,
           'created':time.time(),'season':season,'desired':'running',
           'selection_confirmed':True,'selected_files':None,'submission_confirmed':False,
@@ -354,7 +395,7 @@ def builtin_files(identifier):
         from app.core.builtin_torrents import engine
         files=engine(settings()).snapshot(item)['files']
         if files:
-            item['download_files']=[dict(name=e['name'],size=e['size'],priority=e.get('priority',1)) for e in files];_save_jobs(items)
+            item['download_files']=_file_inventory(files);_save_jobs(items)
         return files
 
 
@@ -416,9 +457,18 @@ def control_builtin(identifier,action,selected=None):
 
 
 def shutdown_builtin():
-    with _lock:
-        from app.core.builtin_torrents import shutdown
+    from app.core.builtin_torrents import shutdown, stop_unresponsive
+
+    if not _lock.acquire(timeout=10):
+        # An outstanding pipe call may be holding the queue lock. Stopping the
+        # child releases that call without taking the lock on the GUI thread.
+        stop_unresponsive()
+        if not _lock.acquire(timeout=4):
+            raise TimeoutError('The download queue did not finish closing.')
+    try:
         shutdown()
+    finally:
+        _lock.release()
 
 
 def begin_shutdown():

@@ -192,8 +192,9 @@ class ExperienceTests(unittest.TestCase):
 
     def test_settings_categories_and_download_preferences_persist(self):
         from app.ui.pages.settings_page import SettingsPage
-        page=SettingsPage();self.assertEqual(page.tabs.count(),8)
-        self.assertEqual(len(page._tab_layouts),8)
+        page=SettingsPage();self.assertEqual(page.tabs.count(),9)
+        self.assertEqual(len(page._tab_layouts),9)
+        self.assertIn('Mobile Connection', [page.tabs.tabText(index) for index in range(page.tabs.count())])
         page.download_config.engine.setCurrentIndex(page.download_config.engine.findData('builtin'))
         page.download_config.controls['destination'].setText(self.temp.name)
         downloads.save_settings(page.download_config._config())

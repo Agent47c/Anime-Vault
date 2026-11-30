@@ -33,6 +33,9 @@ class HomeTests(unittest.TestCase):
         header.tabs[5].click();host._on_nav_clicked.assert_called_once_with(5)
         header.search.setText('Example');self.assertEqual(host.top_search_input.text(),'Example')
         labels=[action.text() for action in header.options.menu().actions()]
+        host._open_mobile_connection=Mock()
+        next(action for action in header.options.menu().actions() if action.text()=='Mobile Connection').trigger()
+        host._open_mobile_connection.assert_called_once_with()
         self.assertFalse(any('Select multiple' in label for label in labels));self.assertIn('Settings',labels)
         for label in ('Add anime','Import watched TXT list','Watched, removed','Refresh local library','Refresh and sync with internet'):self.assertIn(label,labels)
         self.assertFalse(any('profile' in w.accessibleName().lower() for w in header.findChildren(QPushButton)))
@@ -131,6 +134,41 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(playback.episode_ids(target),ids);saved=playback.last_progress()
         self.assertEqual(saved['position'],300);self.assertEqual(saved['duration'],1200);self.assertEqual(Path(saved['path']),target)
         with closing(db.get_connection()) as conn:self.assertEqual(conn.execute('SELECT position_seconds FROM episode_history WHERE episode_id=? AND event=?',(ids[0],'PROGRESS')).fetchone()[0],300)
+    def test_offline_adult_checkpoint_does_not_replace_locked_desktop_hero(self):
+        from app.ui.components.home_hero import HomeHero
+        from app.ui.pages import library_page
+
+        regular, regular_ids = self.episode()
+        playback.save_progress(regular_ids, 120, 1200)
+        adult_fid = db.upsert_franchise(dict(display_title='Restricted fixture', is_adult=1))
+        folder = Path(self.temp.name) / 'Restricted season'
+        folder.mkdir()
+        adult_path = folder / 'Restricted S01E01.mkv'
+        adult_path.write_bytes(b'restricted fixture')
+        season = db.upsert_season(dict(franchise_id=adult_fid, season_number=1, season_folder_path=str(folder),
+                                      storage_state='ON_DISK', video_files_json=json.dumps([adult_path.name])))
+        identity.sync_inventory(season)
+        adult_ids = playback.episode_ids(adult_path)
+        with closing(db.get_connection()) as conn:
+            adult_file = conn.execute('SELECT file_id FROM file_locations WHERE path_key=?',
+                                      (identity.path_key(adult_path),)).fetchone()[0]
+        self.assertTrue(playback.save_progress(adult_ids, 480, 1200, remember=True, file_id=adult_file,
+                                               offline_at=time.time_ns() // 1_000_000))
+        self.assertEqual(playback.last_progress()['fid'], adult_fid)
+        self.assertEqual(playback.last_progress(include_adult=False)['fid'], self.fid)
+
+        hero = HomeHero()
+        with patch.object(hero, '_load_banner') as load_banner:
+            with patch.object(library_page, 'is_adult_unlocked', return_value=True):
+                hero.refresh()
+                self.assertEqual(hero.current_fid, adult_fid)
+            with patch.object(library_page, 'is_adult_unlocked', return_value=False):
+                hero.refresh()
+                self.assertEqual(hero.current_fid, self.fid)
+                self.assertEqual(Path(hero._resume_episode), regular)
+                self.assertEqual(hero._live_playback['position'], 120)
+                self.assertEqual(load_banner.call_args.args[0]['id'], self.fid)
+        hero.deleteLater()
     def test_resume_arguments_and_default_player_capability(self):
         path,ids=self.episode();playback.save_progress(ids,300,1200)
         vlc=playback.launch_session('vlc',path);mpv=playback.launch_session('mpv',path)

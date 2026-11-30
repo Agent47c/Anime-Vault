@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from PyQt5.QtWidgets import QApplication
 import test_ui_regressions as support
 from app.ui.main_window import MainWindow
+from app.core import downloads
 
 
 class ExitCompletelyTests(unittest.TestCase):
@@ -60,6 +61,38 @@ class ExitCompletelyTests(unittest.TestCase):
             mock_os_exit.assert_called_with(0)
 
         window.deleteLater()
+
+    def test_exit_can_finish_if_download_shutdown_exceeds_its_deadline(self):
+        with patch.object(MainWindow, '_check_new_anime'), patch('app.ui.pages.organizer_page.OrganizerPage._start_scan'):
+            window = MainWindow()
+        self.addCleanup(window.deleteLater)
+        window._shutdown_deadline = 0
+        window._shutdown_ticks = 320
+        window._torrent_shutdown_worker = Mock()
+        with (
+            patch.object(window,'_running_threads',return_value=[window._torrent_shutdown_worker]),
+            patch.object(window,'_active_task_page',return_value=None),
+            patch('app.core.builtin_torrents.stop_unresponsive') as stop,
+            patch('app.api.server.stop_server'),
+            patch.object(QApplication,'quit'),
+            patch('os._exit') as exit_process,
+        ):
+            window._finish_pending_exit()
+        stop.assert_called_once_with()
+        exit_process.assert_called_once_with(0)
+
+    def test_download_shutdown_interrupts_helper_if_queue_lock_is_stuck(self):
+        lock=Mock()
+        lock.acquire.side_effect=[False,True]
+        with (
+            patch.object(downloads,'_lock',lock),
+            patch('app.core.builtin_torrents.stop_unresponsive') as stop,
+            patch('app.core.builtin_torrents.shutdown') as shutdown,
+        ):
+            downloads.shutdown_builtin()
+        stop.assert_called_once_with()
+        shutdown.assert_called_once_with()
+        lock.release.assert_called_once_with()
 
 
 if __name__ == "__main__":

@@ -278,6 +278,9 @@ def track_play(path):
             conn.execute('UPDATE seasons SET video_files_json=?,size_bytes=? WHERE id=?', (season['video_files_json'], size, season['id']))
         if not record_play(conn, path):
             raise ValueError('This file needs a verified path repair before playing.')
+        # A mobile checkpoint that arrives during desktop launch may still
+        # save its position, but it must not replace this newer resume target.
+        conn.execute("DELETE FROM app_state WHERE key='playback.active_session'")
         conn.execute("INSERT OR REPLACE INTO app_state VALUES ('last_episode_path',?)", (str(path),))
 
 

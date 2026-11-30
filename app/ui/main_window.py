@@ -11,6 +11,7 @@ Faithfully recreates the Anime Manager UI Reference mockups:
 
 import os
 import shutil
+import time
 import webbrowser
 
 from PyQt5.QtWidgets import (
@@ -762,6 +763,12 @@ class MainWindow(QMainWindow):
         series = next((item for item in groups if item['id'] == franchise_id), {})
         self.updates_page.show_changes(franchise_id, series.get('series_member_ids', ()), series.get('display_title'))
 
+    def _open_mobile_connection(self):
+        from app.ui.navigation import switch_tab
+        self._update_nav_selection(4)
+        switch_tab(self, 4, restore=False)
+        self.settings_page.show_mobile_connection()
+
     def _update_nav_selection(self, active_index: int):
         self._active_nav_index = active_index
         if hasattr(self,'home_header'):
@@ -912,8 +919,12 @@ class MainWindow(QMainWindow):
         if adult_visible != getattr(self, '_updates_adult_visible', None):
             self._updates_adult_visible = adult_visible
             self.updates_page.refresh(check_artwork=False)
+            downloads_page=getattr(self,'downloads_page',None)
+            if downloads_page is not None:downloads_page.apply_preferences()
             # The live visibility change takes precedence over old tab contents.
             self._dirty_pages.difference_update((self.library_page, self.updates_page))
+            if hasattr(self, '_playback_monitor'):
+                self._playback_monitor.refresh_visibility()
         for page in getattr(self,'_navigation_pages',[]):
             workflow=getattr(page,'workflow',page)
             apply=getattr(workflow,'apply_preferences',None)
@@ -1324,7 +1335,15 @@ class MainWindow(QMainWindow):
         # Native shutdown can spend several seconds saving resume data. Never
         # wait for its lock on the GUI thread or exit before the helper stops.
         if getattr(self, '_torrent_shutdown_worker', None) in threads:
-            return
+            if time.monotonic() < getattr(self,'_shutdown_deadline',float('inf')):
+                return
+            from app.core.builtin_torrents import stop_unresponsive
+            try:
+                stop_unresponsive()
+            except OSError as error:
+                self.statusBar().showMessage(f'Could not close the download helper: {error}')
+            if self._active_task_page(protect_only=True) is not None:
+                return
         if (threads or artwork_loader().pool.activeThreadCount()) and self._shutdown_ticks < 20:
             return
         if hasattr(self, '_shutdown_timer'):
@@ -1337,7 +1356,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.hide()
         self.hide()
-        QApplication.closeAllWindows()
         QApplication.quit()
         import os
         os._exit(0)
@@ -1372,6 +1390,9 @@ class MainWindow(QMainWindow):
                 self.stacked_widget.setCurrentWidget(page)
 
     def closeEvent(self, event):
+        if getattr(self,'_exit_ready',False):
+            event.accept()
+            return
         if getattr(self,'_restore_restart_required',False):
             event.ignore()
             if not getattr(self,'_force_exiting',False):self._force_exit()
@@ -1402,7 +1423,6 @@ class MainWindow(QMainWindow):
             import os
             if self._cleanup_and_exit():
                 event.accept()
-                QApplication.closeAllWindows()
                 QApplication.quit()
                 os._exit(0)
             else:
@@ -1423,7 +1443,6 @@ class MainWindow(QMainWindow):
                 import os
                 if self._cleanup_and_exit():
                     event.accept()
-                    QApplication.closeAllWindows()
                     QApplication.quit()
                     os._exit(0)
                 else:
@@ -1446,6 +1465,14 @@ class MainWindow(QMainWindow):
     def _force_exit(self):
         if getattr(self, "_shutdown_pending", False):
             return
+        if not getattr(self,'_restore_restart_required',False):
+            if self._active_task_page(protect_only=True) is not None:
+                self.showNormal()
+                self.task_status_button.show()
+                self.task_status_button.setText('An active file operation must finish before Anime Vault can close.')
+                return
+            from app.ui.user_edits import user_edits
+            user_edits().flush()
         self._force_exiting = True
         if not getattr(self,'_restore_restart_required',False):self._save_geometry()
         if hasattr(self, "tray_icon") and self.tray_icon:
@@ -1453,11 +1480,8 @@ class MainWindow(QMainWindow):
         self.hide()
         import os
         if self._cleanup_and_exit():
-            QApplication.closeAllWindows()
             QApplication.quit()
             os._exit(0)
-        else:
-            self.hide()
 
     def _cleanup_and_exit(self):
         from app.ui.artwork import artwork_loader
@@ -1487,12 +1511,14 @@ class MainWindow(QMainWindow):
         threads = self._running_threads()
         if threads or loader.pool.activeThreadCount():
             self._shutdown_pending = True
+            if not hasattr(self,'_shutdown_deadline'):
+                self._shutdown_deadline = time.monotonic() + 32
             self._task_timer.stop()
             for worker in threads:
                 worker.requestInterruption()
                 if hasattr(worker, "cancel"):
                     worker.cancel()
-            if not getattr(self, '_force_exiting', False):
+            if not getattr(self, '_restore_restart_required', False):
                 self.show()
                 self.task_status_button.show()
                 self.task_status_button.setText("Closing — stopping background tasks safely. Waiting for active requests to finish…")
@@ -1504,5 +1530,6 @@ class MainWindow(QMainWindow):
             return False
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.hide()
+        self._exit_ready = True
         server.stop_server()
         return True

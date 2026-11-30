@@ -42,6 +42,41 @@ class VaultMenuUpdateTests(unittest.TestCase):
         request.assert_called_once_with(21);self.assertTrue(result['refreshed'])
         self.assertIn('Episode 22 · Broadcast time unverified',result['changes']);self.assertIn('Episode 22',db.get_franchise(self.fid)['update_details'])
 
+    def test_refresh_keeps_pending_import_notice_until_dismissed_or_downloaded(self):
+        from app.core.release_news import import_watching
+        from app.ui.pages.updates_page import UpdatesPage
+        from app.preferences import save
+
+        db.set_state('adult_lock.unlocked','1')
+        save('allow_mature',True)
+        page=UpdatesPage()
+        self.addCleanup(page.deleteLater)
+        for resolution in ('dismissed','downloaded'):
+            with self.subTest(resolution=resolution):
+                media=dict(id=2100 if resolution=='dismissed' else 2101,
+                           title=dict(english='Adult import fixture '+resolution),
+                           status='FINISHED',isAdult=True,relations=dict(edges=[]))
+                fid,added=import_watching(media)
+                self.assertTrue(added)
+                original=db.get_franchise(fid)['update_details']
+                with patch('app.config.is_offline',return_value=False),patch('app.core.anilist_client.get_anime_by_id',return_value=media):
+                    result=read_changes([fid],True)
+                    self.assertTrue(result['refreshed'])
+                    self.assertEqual(db.get_franchise(fid)['update_details'],original)
+                    self.assertEqual(db.get_franchise(fid)['is_adult'],1)
+                    page.refresh(check_artwork=False)
+                    self.assertIn(fid,{row['id'] for row in page._updates})
+                    db.set_state('adult_lock.unlocked','0')
+                    page.refresh(check_artwork=False)
+                    self.assertNotIn(fid,{row['id'] for row in page._updates})
+                    db.set_state('adult_lock.unlocked','1')
+                    if resolution=='dismissed':
+                        db.dismiss_updates(fid)
+                    else:
+                        db.update_franchise_field(fid,'storage_state','ON_DISK')
+                    self.assertEqual(read_changes([fid],True)['changes'],[])
+                    self.assertFalse(db.get_franchise(fid)['has_new_update'])
+
     def test_online_error_and_offline_mode_keep_previous_changes(self):
         self.seed()
         for offline in (True,False):

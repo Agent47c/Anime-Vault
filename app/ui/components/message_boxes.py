@@ -30,8 +30,15 @@ class MessageBoxes(QObject):
                 {selector} QCheckBox::indicator {{width:20px;height:20px;border:2px solid {c['muted']};border-radius:4px;background:{c['panel']};}}
                 {selector} QCheckBox::indicator:checked {{background:{c['coral']};border-color:{c['coral']};}}
             ''')
-            for button in box.findChildren(QPushButton):
-                role=box.buttonRole(button)
+            if isinstance(box,QMessageBox):
+                buttons = ((button,box.buttonRole(button)) for button in box.buttons()
+                           if isinstance(button,QPushButton))
+            else:
+                # Qt can expose a themed alert as a plain QDialog during a refresh.
+                buttons = ((button,actions.buttonRole(button))
+                           for actions in box.findChildren(QDialogButtonBox)
+                           for button in actions.buttons())
+            for button,role in buttons:
                 primary=role in (QMessageBox.AcceptRole,QMessageBox.YesRole)
                 danger=role==QMessageBox.DestructiveRole
                 face=c['coral'] if primary else c['panel']
@@ -56,11 +63,16 @@ class MessageBoxes(QObject):
         return False
 
 
-def install(app):
+def _styler(app):
     if not hasattr(app,'_message_boxes'):
         app._message_boxes=MessageBoxes(app);app.installEventFilter(app._message_boxes)
+    return app._message_boxes
+
+
+def install(app):
+    styler = _styler(app)
     for widget in app.topLevelWidgets():
-        if isinstance(widget,QMessageBox) or widget.property('stableAlert'):app._message_boxes.apply(widget)
+        if isinstance(widget,QMessageBox) or widget.property('stableAlert'):styler.apply(widget)
 
 
 class AppMessageBox(QDialog):
@@ -132,7 +144,7 @@ class AppMessageBox(QDialog):
         if button:self._choose(button)
         else:super().reject()
     def refresh_home_style(self):
-        app=QApplication.instance();install(app);app._message_boxes.apply(self)
+        _styler(QApplication.instance()).apply(self)
         c=colors();self.heading.setStyleSheet(f'font-size:{px(20)}px;font-weight:700;background:transparent;color:{c["text"]};')
         self.symbol.setStyleSheet(f'background:{c["raised"]};color:{c["coral"]};border:1px solid {c["coral"]};border-radius:16px;font-size:20px;font-weight:700;')
         if hasattr(self,'details'):self.details.setStyleSheet(f'background:{c["panel"]};color:{c["text"]};border:1px solid {c["line"]};border-radius:8px;padding:8px;')

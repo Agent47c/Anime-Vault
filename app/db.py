@@ -874,11 +874,22 @@ def mark_watched_and_ignore_updates(fid):
 def publish_updates(fid: int, details: Optional[str]) -> Optional[str]:
     """Publish only changes not already dismissed; a genuinely new change reappears."""
     with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT value FROM app_state WHERE key=?", (f"dismissed_updates:{fid}",)).fetchone()
         dismissed = set(json.loads(row["value"])) if row else set()
         muted = conn.execute("SELECT value FROM app_state WHERE key=?", (f"muted_updates:{fid}",)).fetchone()
         suppressed = bool(muted and muted["value"] == "1")
         pending = [part.strip() for part in (details or "").split(" | ") if part.strip() and part.strip() not in dismissed]
+        if not pending:
+            previous = conn.execute(
+                "SELECT update_details FROM franchises WHERE id=? AND storage_state='NOT_DOWNLOADED'",
+                (fid,),
+            ).fetchone()
+            if previous:
+                # Import notices describe local availability. An empty AniList
+                # comparison does not resolve an import or dismiss its notice.
+                pending = [part for part in (p.strip() for p in (previous['update_details'] or '').split(' | '))
+                           if part.startswith('Added to Watching — ') and part not in dismissed]
         result = " | ".join(dict.fromkeys(pending)) or None
         conn.execute("UPDATE franchises SET has_new_update=?, update_details=?, last_checked_at=CURRENT_TIMESTAMP WHERE id=?", (bool(result) and not suppressed, result, fid))
     return None if suppressed else result

@@ -6,14 +6,14 @@ from app import db
 from app.core.release_calendar import saved,library_owners
 
 
-def entries(first,last):
-    records=db.get_all_franchises();visible={r['id']:r for r in records};owners=library_owners();result={}
+def entries(first,last,*,include_adult=None):
+    records=db.get_all_franchises(include_adult=include_adult);visible={r['id']:r for r in records};owners=library_owners(include_adult=include_adult);result={}
     def add(fid,title,stamp,episode,release_id=None,season_id=None):
         if fid not in visible or not stamp:return
         try:airing=datetime.fromtimestamp(int(stamp))
         except (ValueError,TypeError,OverflowError,OSError):return
         if first<=airing.date()<=last:
-            result[(fid,release_id,episode,int(stamp))]=dict(fid=fid,title=title,episode=episode,airing_at=int(stamp),time=airing.strftime('%H:%M'),release_id=release_id,season_id=season_id,cover=visible[fid].get('cover_filename'))
+            result[(fid,release_id,episode,int(stamp))]=dict(fid=fid,title=title,episode=episode,airing_at=int(stamp),date=airing.date().isoformat(),time=airing.strftime('%H:%M'),release_id=release_id,season_id=season_id,cover=visible[fid].get('cover_filename'),adult=bool(visible[fid].get('is_adult')))
     for record in records:
         mid=record.get('anilist_id')
         if mid:owners[mid]=(record['id'],record['display_title'],None)

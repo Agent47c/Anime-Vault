@@ -38,7 +38,9 @@ class TransferDelegate(QStyledItemDelegate):
         icon('downloads' if state not in ('Completed','Seeding') else 'check',tint).paint(painter,QRect(rect.left()+px(18),rect.top()+px(22),px(22),px(22)))
         actions=action_rects(rect);x=rect.left()+px(60);width=max(10,actions[0].left()-x-px(10))
         font=QFont('Plus Jakarta Sans');font.setPixelSize(px(13));font.setBold(True);painter.setFont(font);painter.setPen(QColor(c['text']))
-        title=item.get('release_title') or item['title'];painter.drawText(x,rect.top()+px(29),painter.fontMetrics().elidedText(title,Qt.ElideRight,width))
+        title=item.get('release_title') or item['title']
+        if item.get('is_adult'):title='18+ · '+title
+        painter.drawText(x,rect.top()+px(29),painter.fontMetrics().elidedText(title,Qt.ElideRight,width))
         font.setFamily('JetBrains Mono');font.setPixelSize(px(10));font.setBold(False);painter.setFont(font);painter.setPen(QColor(c['muted']))
         eta=item.get('eta');eta=f'{eta//60}m {eta%60}s' if isinstance(eta,int) and 0<=eta<8640000 else '—'
         from app.core.download_discovery import coverage_label

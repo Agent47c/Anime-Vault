@@ -7,7 +7,7 @@ from app.core import anilist_client as api
 
 FIELDS = '''id idMal title { english romaji native } description(asHtml:false)
 genres isAdult format status episodes seasonYear startDate { year month day }
-coverImage { large medium } bannerImage nextAiringEpisode { episode airingAt }'''
+coverImage { extraLarge large medium } bannerImage nextAiringEpisode { episode airingAt }'''
 
 GENRES = ('Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Hentai',
           'Horror', 'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological',
@@ -78,10 +78,11 @@ def _migrate_discovery_cache(key,upcoming,page,announced,sort,filters):
 
 def discover(upcoming=False,page=1,force=False,announced=False,sort='START_DATE',
              genre=None,theme=None,media_format=None,include_adult=None,cache_info=None,fetch_missing=False,adult_only=False,
-             date_range=None):
+             date_range=None,adult_access=None):
     from app.preferences import enabled
     from app.core.adult_content import is_adult_unlocked
-    allow_adult = is_adult_unlocked() and enabled('allow_mature') and include_adult is not False
+    unlocked = is_adult_unlocked() and enabled('allow_mature') if adult_access is None else adult_access
+    allow_adult = unlocked and include_adult is not False
     if adult_only and not allow_adult:return [],False
     def choices(value,allowed):
         if isinstance(value,str):return value if value in allowed else None
@@ -190,20 +191,35 @@ def timeline(media_id,page=1,force=False,cache_info=None):
     if (result.get('Media') or {}).get('id') not in (None,media_id):raise ValueError('AniList returned a different release. Refresh this selected anime again.')
     return result
 
-def library_owners():
+def library_owners(*, include_removed=False):
     """Exact provider identity only, including releases linked under another series."""
     from contextlib import closing
+    hidden = set(json.loads(db.get_state('library.removed_ids', '[]')))
     with closing(db.get_connection()) as conn:
-        owners={row['anilist_id']:row['id'] for row in conn.execute('SELECT id,anilist_id FROM franchises WHERE anilist_id IS NOT NULL ORDER BY id')}
-        for row in conn.execute('SELECT anilist_id,franchise_id FROM seasons WHERE anilist_id IS NOT NULL ORDER BY id'):
-            owners.setdefault(row['anilist_id'],row['franchise_id'])
+        owners = {}
+        removed = {}
+        for mid,fid,_,_ in conn.execute('''
+            SELECT anilist_id,id,0 AS source,id AS row_id FROM franchises WHERE anilist_id IS NOT NULL
+            UNION ALL
+            SELECT anilist_id,franchise_id,1,id FROM seasons WHERE anilist_id IS NOT NULL
+            ORDER BY source,row_id
+        '''):
+            (removed if fid in hidden else owners).setdefault(mid,fid)
+        if include_removed:
+            for mid,fid in removed.items():
+                owners.setdefault(mid,fid)
     return owners
 
 
-def import_watching(media):
+def import_watching(media, *, allow_adult=True):
     # Existing library data and manually matched releases must remain intact.
-    existing=library_owners().get(media['id'])
-    if existing is not None:return existing,False
+    existing=library_owners(include_removed=True).get(media['id'])
+    if existing is not None:
+        record = db.get_franchise(existing)
+        if record and record.get('is_adult') and not allow_adult:
+            raise PermissionError('Unlock adult access on this phone before adding this release.')
+        from app.core.library_removal import restore_entry
+        return existing,restore_entry(existing)
     data=api.extract_franchise_data(media);data.update(watch_status='WATCHING',storage_state='NOT_DOWNLOADED')
     fid=db.upsert_franchise(data)
     db.upsert_season(api.extract_season_data(media,fid))

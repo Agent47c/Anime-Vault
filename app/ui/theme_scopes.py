@@ -48,12 +48,14 @@ class ThemeScopes(QObject):
                 widget.setProperty('animevaultScopeStyle',self.stylesheet);widget.refresh_home_style()
             return
         self.applying = True
-        widget.setProperty("animevaultScopeStyle", self.stylesheet)
-        widget.setStyleSheet(self.stylesheet)
-        if self.font is not None:
-            widget.setFont(self.font)
-        if hasattr(widget,'refresh_home_style'):widget.refresh_home_style()
-        self.applying = False
+        try:
+            widget.setProperty("animevaultScopeStyle", self.stylesheet)
+            widget.setStyleSheet(self.stylesheet)
+            if self.font is not None:
+                widget.setFont(self.font)
+            if hasattr(widget,'refresh_home_style'):widget.refresh_home_style()
+        finally:
+            self.applying = False
 
     def update(self, stylesheet, font):
         signature=(stylesheet,font.toString(),self.parent().property('animevaultThemeFamily'),self.parent().property('animevaultRequestedTheme'))

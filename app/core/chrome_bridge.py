@@ -2,16 +2,18 @@
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from app import db
-from app.core import downloads
 from app.core.magnet_capture import validate,enqueue
 
 HOST='com.animevault.capture'
 ROOT=Path(__file__).resolve().parents[2]
+HOST_EXE='AnimeVaultChromeHost.exe'
 
 
 def origin(url):
@@ -26,15 +28,24 @@ def origin(url):
     return value.scheme+'://'+host+suffix
 
 
-def register(extension_id):
-    if sys.platform!='win32': raise ValueError('The Chrome bridge currently supports Windows.')
-    if not re.fullmatch('[a-p]{32}',extension_id):
-        raise ValueError('Paste the 32-character extension ID shown at chrome://extensions.')
-    directory=db.DATA_DIR/'chrome-bridge'
-    directory.mkdir(parents=True,exist_ok=True)
+def _write_launcher(directory):
     launcher=directory/'host.cmd'
     if getattr(sys,'frozen',False):
-        args=[sys.executable,'--native-magnet-host']
+        from app import __version__
+        desktop=Path(sys.executable)
+        bundled_host=desktop.parent/'bridge'/HOST_EXE
+        host=directory/__version__/HOST_EXE
+        if not host.is_file():
+            host.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=host.parent) as staging:
+                candidate=Path(staging)/HOST_EXE
+                shutil.copyfile(bundled_host,candidate)
+                try:
+                    candidate.replace(host)
+                except PermissionError:
+                    if not host.is_file():
+                        raise
+        args=[str(host),'--desktop',str(desktop)]
     else:
         args=[sys.executable,str(ROOT/'chrome_magnet_host.py')]
     # Only fixed local launcher paths and Chrome's extension-origin arguments
@@ -43,7 +54,31 @@ def register(extension_id):
     for arg in args:
         if any(c in arg for c in '\r\n"'): raise ValueError('The launcher path cannot contain quotes or line breaks.')
         quoted.append('"'+arg.replace('%','%%')+'"')
-    launcher.write_text('@echo off\nchcp 65001 >nul\n'+ ' '.join(quoted)+' %*\n',encoding='utf-8')
+    command='@echo off\nchcp 65001 >nul\n'+' '.join(quoted)+' %*\n'
+    if not launcher.is_file() or launcher.read_text(encoding='utf-8')!=command:
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            candidate=Path(staging)/launcher.name
+            candidate.write_text(command,encoding='utf-8')
+            candidate.replace(launcher)
+    return launcher
+
+
+def refresh_installed_launcher():
+    """Move an existing Chrome registration off the installed GUI executable."""
+    if sys.platform!='win32' or not getattr(sys,'frozen',False):
+        return
+    directory=db.DATA_DIR/'chrome-bridge'
+    if (directory/'host.json').is_file() and db.get_state('chrome.capture_extension'):
+        _write_launcher(directory)
+
+
+def register(extension_id):
+    if sys.platform!='win32': raise ValueError('The Chrome bridge currently supports Windows.')
+    if not re.fullmatch('[a-p]{32}',extension_id):
+        raise ValueError('Paste the 32-character extension ID shown at chrome://extensions.')
+    directory=db.DATA_DIR/'chrome-bridge'
+    directory.mkdir(parents=True,exist_ok=True)
+    launcher=_write_launcher(directory)
     manifest={'name':HOST,'description':'Anime Vault selected-site magnet bridge','path':str(launcher.resolve()),
               'type':'stdio','allowed_origins':['chrome-extension://'+extension_id+'/']}
     path=directory/'host.json'
@@ -96,22 +131,31 @@ def write_message(stream,value):
     stream.write(struct.pack('<I',len(encoded))+encoded);stream.flush()
 
 
-def launch_desktop():
-    from PyQt5.QtCore import QCoreApplication
+def launch_desktop(desktop_executable=None):
     from app.instance_lock import profile_instance_lock
-    app=QCoreApplication.instance() or QCoreApplication([])
+    if sys.platform!='win32':
+        from PyQt5.QtCore import QCoreApplication
+        app=QCoreApplication.instance() or QCoreApplication([])
     lock=profile_instance_lock(db.DATA_DIR)
     if not lock.tryLock(): return
     lock.unlock()
-    if getattr(sys,'frozen',False): args=[sys.executable,'--from-browser']
+    if getattr(sys,'frozen',False):
+        desktop=Path(desktop_executable or sys.executable)
+        args=[str(desktop),'--from-browser']
+        working_directory=desktop.parent
     else:
         pythonw=Path(sys.executable).with_name('pythonw.exe')
         args=[str(pythonw if pythonw.exists() else Path(sys.executable)),str(ROOT/'main.py'),'--from-browser']
-    subprocess.Popen(args,cwd=str(ROOT),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+        working_directory=ROOT
+    env=None
+    if desktop_executable is not None:
+        # The GUI is a separate PyInstaller application with its own runtime.
+        env={**os.environ,'PYINSTALLER_RESET_ENVIRONMENT':'1'}
+    subprocess.Popen(args,cwd=str(working_directory),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                      creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
 
-def run(args=None,stdin=None,stdout=None):
+def run(args=None,stdin=None,stdout=None,*,desktop_executable=None):
     # A windowed executable has no Python console streams, even when Chrome
     # supplied native-messaging pipe handles. Reuse the native worker adapter.
     from builtin_torrent_host import binary_stream
@@ -128,7 +172,10 @@ def run(args=None,stdin=None,stdout=None):
             validate_caller(caller)
             return connected_loop(message,caller,source,target)
         identifier=accept_message(message,caller)
-        launch_desktop()
+        if desktop_executable is None:
+            launch_desktop()
+        else:
+            launch_desktop(desktop_executable)
         write_message(target,{'ok':True,'id':identifier})
         return 0
     except Exception:

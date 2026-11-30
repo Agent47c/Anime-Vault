@@ -21,18 +21,40 @@ def _finished(source,target):
     return completed_move(source,target)
 
 
-def preview(root=None,folder_overrides=None):
+def _payload_wrapper(paths, season):
+    """Strip the common torrent wrapper before placing files in the library season."""
+    from app.core.consolidation import explicit_season
+    if not paths or not season:
+        return Path()
+    shared=Path(os.path.commonpath([path.parent for path in paths]))
+    prefix=[]
+    for part in shared.parts:
+        number=explicit_season(part)
+        if number is not None and number!=season:
+            break
+        prefix.append(part)
+        if number==season:
+            return Path(*prefix)
+    return Path(*prefix[:1])
+
+
+def preview(root=None,folder_overrides=None,*,include_adult=True,only_job_id=None,refresh=False):
     from app.core.file_operations import recover_operations
     from app.core.consolidation import explicit_season
     recover_operations()
-    from app.core.download_queue import status
+    from app.core.download_queue import classify_adult_transfers, snapshot, status
+    from app.core.download_assignment import needs_episode_assignment, pack_episode_suggestions, selected_pack_files
     root=root or downloads.library_root()
     if not root or not Path(root).is_absolute():raise ValueError('Choose your main library folder in Organizer > Merge all anime > Destination library. This is separate from the download staging folder and watched folders.')
-    root=_safe(root);rows=[];notes=[];targets=set();jobs=downloads.jobs();destinations=[];folder_overrides=folder_overrides or {}
+    root=_safe(root);rows=[];notes=[];pending=[];targets=set();destinations=[];folder_overrides=folder_overrides or {}
+    jobs=snapshot(recheck_files=True) if refresh else downloads.jobs()
     canonical_root=root.resolve()
     staging=[Path(job['root']).resolve() for job in jobs if job.get('root')]
     configured=Path(downloads.settings()['destination']).resolve()
     if configured!=canonical_root:staging.append(configured)
+    if not include_adult:
+        classify_adult_transfers(jobs)
+        jobs=[job for job in jobs if not job.get('is_adult')]
     def in_staging(path):
         path=Path(path).resolve()
         return any(path==base or path.is_relative_to(base) for base in staging)
@@ -40,12 +62,25 @@ def preview(root=None,folder_overrides=None):
         path=Path(path).resolve()
         return path!=canonical_root and path.is_relative_to(canonical_root) and not in_staging(path)
     for job in jobs:
+        if only_job_id is not None and job['id']!=only_job_id:continue
         if job.get('library_moved'):continue
-        if not job.get('indexed') or (job.get('integrity_missing') and not job.get('library_move_intent')):
-            notes.append(f"{job.get('title','Anime')}: not ready — {job.get('status','waiting for verified completion')}");continue
         from app.core.download_inventory import ready
-        if not ready(job) and not job.get('library_move_intent'):
-            notes.append(f"{job.get('title','Anime')}: wait for verified completion — {job.get('status','not ready')}");continue
+        if not job.get('indexed') or (not ready(job) and not job.get('library_move_intent')):
+            title=job.get('title','Anime')
+            reason=job.get('integrity_error') or job.get('status') or 'Waiting for verified completion'
+            progress=job.get('progress')
+            assignment=needs_episode_assignment(job)
+            checking=job.get('status')=='Checking files'
+            if checking or assignment or job.get('payload_verified') or job.get('indexed') or job.get('completed_once') or status(job) in ('Completed','Seeding','Failed','Incomplete or missing files') or (isinstance(progress,(float,int)) and progress>=1):
+                files=list(selected_pack_files(job)) if assignment else []
+                pending.append(dict(job_id=job['id'],anime=title,source=job.get('destination') or '',review=assignment,
+                                    files=files,suggestions=pack_episode_suggestions(job,files) if files else {},season=job.get('season'),
+                                    queue_state=(job.get('status'),bool(job.get('indexed'))),
+                                    target=('Confirm episode assignments · ' if assignment else 'Awaiting verification · ')+reason,
+                                    verify=not assignment and job.get('engine')=='builtin' and status(job) not in ('Queued','Downloading')))
+            else:
+                notes.append(f'{title}: not ready — {reason}')
+            continue
         try:
             series=db.get_series(job['fid'])
             if not series:raise ValueError('Linked anime no longer exists.')
@@ -87,8 +122,11 @@ def preview(root=None,folder_overrides=None):
                 base=_safe(job['destination'])
                 chosen=job.get('selected_files')
                 for index,entry in enumerate(job.get('download_files') or []):
-                    if identity.path_key(base/entry['name']) in job.get('organized_sources',[]):continue
-                    if (chosen is None and entry.get('priority',1)>0) or (chosen is not None and index in chosen):sources.setdefault(str(base/entry['name']),entry['size'])
+                    source=base/entry['name']
+                    if entry.get('padding') or identity.path_key(source) in job.get('organized_sources',[]):continue
+                    # Older inventories did not persist libtorrent's padding flag.
+                    if '.pad' in Path(entry['name']).parent.parts and source.name.isdecimal() and not source.exists():continue
+                    if (chosen is None and entry.get('priority',1)>0) or (chosen is not None and index in chosen):sources.setdefault(str(source),entry['size'])
                 # Verification resolves Windows path casing while native torrent
                 # metadata may keep the original spelling. These are one source.
                 unique_sources={}
@@ -97,10 +135,20 @@ def preview(root=None,folder_overrides=None):
                     if key in unique_sources and unique_sources[key][1]!=size:raise ValueError('The completed-file inventories disagree about size: '+name)
                     unique_sources.setdefault(key,(name,size))
                 planned=[]
+                verified=[]
                 for name,size in unique_sources.values():
                     source=_safe(name)
                     if not source.resolve().is_relative_to(base.resolve()) or not source.is_file() or source.stat().st_size!=size:raise ValueError('Completed file changed or is outside its download folder: '+str(source))
                     relative=source.resolve().relative_to(base.resolve())
+                    verified.append((source,relative))
+                from app.config import VIDEO_EXTENSIONS
+                wrapper=_payload_wrapper([relative for source,relative in verified if source.suffix.lower() in VIDEO_EXTENSIONS],number)
+                for source,relative in verified:
+                    # Extras placed beside the season can share the outer pack
+                    # folder without forcing the videos to retain that wrapper.
+                    prefix=wrapper
+                    while not relative.is_relative_to(prefix):prefix=prefix.parent
+                    relative=relative.relative_to(prefix)
                     target=_safe(folder/relative)
                     if target.exists() and job.get('duplicate_action') in ('replace','redownload'):
                         # Keep the source basename intact; stage a second encoding
@@ -120,9 +168,9 @@ def preview(root=None,folder_overrides=None):
             rows.extend(planned)
         except (OSError,ValueError) as error:notes.append(f"{job.get('title','Anime')}: {error}")
     with closing(db.get_connection()) as conn:
-        candidates=conn.execute("SELECT DISTINCT s.franchise_id,l.path,f.display_title FROM physical_files p JOIN file_locations l ON l.file_id=p.id JOIN seasons s ON s.id=p.season_id JOIN franchises f ON f.id=s.franchise_id WHERE p.availability='AVAILABLE' AND l.path_key LIKE ?",(identity.path_key(configured)+'%',)).fetchall()
-    indexed={r['franchise_id']:dict(fid=r['franchise_id'],title=r['display_title']) for r in candidates if Path(r['path']).resolve().is_relative_to(configured) and Path(r['path']).is_file()}
-    return dict(root=str(root),rows=rows,notes=notes,destinations=destinations,indexed_staging=list(indexed.values()))
+        candidates=conn.execute("SELECT DISTINCT s.franchise_id,l.path,f.display_title FROM physical_files p JOIN file_locations l ON l.file_id=p.id JOIN seasons s ON s.id=p.season_id JOIN franchises f ON f.id=s.franchise_id WHERE p.availability='AVAILABLE' AND l.path_key LIKE ? AND (? OR COALESCE(f.is_adult,0)=0)",(identity.path_key(configured)+'%',include_adult)).fetchall()
+    indexed={r['franchise_id']:dict(fid=r['franchise_id'],title=r['display_title']) for r in candidates if not only_job_id and Path(r['path']).resolve().is_relative_to(configured) and Path(r['path']).is_file()}
+    return dict(root=str(root),rows=rows,pending=pending,notes=notes,destinations=destinations,indexed_staging=list(indexed.values()),include_adult=include_adult,only_job_id=only_job_id)
 
 
 def move(plan,cancelled=lambda:False):

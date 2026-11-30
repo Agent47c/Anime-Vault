@@ -11,7 +11,7 @@ class MoveModel(QAbstractTableModel):
     def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.rows)
     def columnCount(self,parent=QModelIndex()):return 3
     def headerData(self,n,orientation,role=Qt.DisplayRole):
-        if orientation==Qt.Horizontal and role==Qt.DisplayRole:return ['Anime','Source','Library destination'][n]
+        if orientation==Qt.Horizontal and role==Qt.DisplayRole:return ['Anime','Source','Library destination / status'][n]
     def data(self,index,role=Qt.DisplayRole):
         if index.isValid() and role in (Qt.DisplayRole,Qt.ToolTipRole):return self.rows[index.row()][['anime','source','target'][index.column()]]
 
@@ -33,22 +33,74 @@ class DownloadLibraryMove(QDialog):
         choose=QPushButton('Choose destination season folder…');self.choose_button=choose;choose.clicked.connect(self.choose_folder)
         other=QPushButton('Select this anime’s episode files to move…');self.other_button=other;other.clicked.connect(self.open_episode_mover)
         refresh=QPushButton('Refresh completed files');refresh.clicked.connect(self.refresh_plan)
+        verify=QPushButton('Verify selected download');self.verify_button=verify;verify.setEnabled(False);verify.clicked.connect(self.verify_selected)
+        review=QPushButton('Confirm episode assignments…');self.review_button=review;review.setEnabled(False);review.clicked.connect(self.review_selected)
         from app.ui.components.flow_layout import FlowLayout
         controls=QWidget();controls.setObjectName('transfer_clear');flow=FlowLayout(controls)
         self.destination_choice.setMinimumWidth(250);self.destination_choice.setMaximumWidth(420)
-        for control in (self.destination_choice,choose,other,refresh):flow.addWidget(control)
+        self.destination_choice.setPlaceholderText('No verified destinations')
+        for control in (self.destination_choice,choose,other,refresh,verify,review):flow.addWidget(control)
         box.addWidget(controls)
-        for control in (choose,other,refresh):control.setMinimumHeight(44);control.setCursor(Qt.PointingHandCursor)
+        for control in (choose,other,refresh,verify,review):control.setMinimumHeight(44);control.setCursor(Qt.PointingHandCursor)
         self.destination_choice.currentIndexChanged.connect(self.choice_changed);self.choice_changed()
-        table=QTableView();table.setObjectName('completed_move_table');self.table=table;self.move_model=MoveModel(plan['rows'],table);table.setModel(self.move_model);table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch);table.setEditTriggers(QAbstractItemView.NoEditTriggers);table.setTextElideMode(Qt.ElideMiddle);box.addWidget(table,1)
+        table=QTableView();table.setObjectName('completed_move_table');self.table=table;self.move_model=MoveModel(plan['rows']+plan.get('pending',[]),table);table.setModel(self.move_model);table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch);table.setEditTriggers(QAbstractItemView.NoEditTriggers);table.setTextElideMode(Qt.ElideMiddle);box.addWidget(table,1)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows);table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.verticalHeader().hide();table.verticalHeader().setDefaultSectionSize(38)
+        table.selectionModel().selectionChanged.connect(self.verification_selection_changed)
+        table.doubleClicked.connect(self.review_selected)
+        self.selection_status=QLabel();self.selection_status.setTextFormat(Qt.PlainText);self.selection_status.setWordWrap(True);self.selection_status.hide();box.addWidget(self.selection_status)
         self.status=QLabel('\n'.join(plan['notes']));self.status.setWordWrap(True);box.addWidget(self.status)
         row=QHBoxLayout();back=QPushButton('Cancel');back.clicked.connect(self.reject);row.addWidget(back);row.addStretch()
         self.stop=QPushButton('Stop after current file');self.stop.setEnabled(False);self.stop.clicked.connect(self.interrupt);row.addWidget(self.stop)
         self.move_button=QPushButton(f"Move {len(plan['rows'])} files");self.move_button.setEnabled(bool(plan['rows']));self.move_button.clicked.connect(self.begin);row.addWidget(self.move_button);box.addLayout(row)
         for button in (back,self.stop,self.move_button):button.setMinimumHeight(44);button.setCursor(Qt.PointingHandCursor)
         self.refresh_home_style()
+        from app.ui.downloads import monitor
+        monitor().snapshot_ready.connect(self._on_download_snapshot)
+    def selected_transfer(self):
+        rows=self.table.selectionModel().selectedRows()
+        return self.move_model.rows[rows[0].row()] if rows and rows[0].row()<len(self.move_model.rows) else {}
+
+    def verification_selection_changed(self,*_):
+        row=self.selected_transfer()
+        self.verify_button.setEnabled(bool(row.get('verify')) and not self._worker)
+        self.review_button.setEnabled(bool(row.get('files')) and not self._worker)
+        pending=bool(row) and 'signature' not in row
+        self.selection_status.setText(row.get('target','') if pending else '')
+        self.selection_status.setVisible(pending)
+
+    def review_selected(self,*_):
+        row=self.selected_transfer()
+        if self._worker or not row.get('files'):return
+        from app.ui.dialogs.download_episode_assignment import DownloadEpisodeAssignment
+        from app.ui.downloads import monitor
+        from app.ui.navigation import navigate
+        def confirmed(result):
+            if result==QDialog.Accepted:
+                monitor().check()
+                self.refresh_plan(recheck=False)
+        navigate(DownloadEpisodeAssignment(self,row),confirmed)
+
+    def _on_download_snapshot(self,items):
+        if not self.isVisible() or not self.plan.get('pending'):return
+        states={job['id']:(job.get('status'),bool(job.get('indexed'))) for job in items}
+        if any(states.get(row['job_id'])!=row.get('queue_state') for row in self.plan['pending']):
+            self.refresh_plan(recheck=False)
+
+    def verify_selected(self):
+        row=self.selected_transfer()
+        if self._worker or not row.get('verify'):return
+        from app.core import download_queue
+        from app.ui.downloads import monitor
+        from app.ui.io_task import start
+        def queued(_):
+            monitor().check()
+            self.refresh_plan()
+        start(self,lambda:download_queue.action(row['job_id'],'retry'),queued)
+
     def choice_changed(self,*_):
         choice=self.destination_choice.currentData() or {}
+        self.destination_choice.setEnabled(bool(self.destination_choice.count()) and not self._worker)
         self.choose_button.setEnabled(bool(choice.get('id')) and not self._worker)
         self.other_button.setEnabled(bool(choice.get('fid')) and not self._worker)
     def choose_folder(self):
@@ -61,9 +113,10 @@ class DownloadLibraryMove(QDialog):
         for d in self.plan.get('destinations',[]):
             if d.get('fid')==destination.get('fid') and d.get('season')==destination.get('season'):self.folder_overrides[d['id']]=folder
         self.refresh_plan()
-    def refresh_plan(self):
-        if self._worker:return
+    def refresh_plan(self,checked=False,*,recheck=True):
+        if self._worker or getattr(self,'_apply_worker',None):return
         from app.ui.io_task import start
+        selected=self.selected_transfer().get('job_id')
         def ready(plan):
             if self.only_job_id:plan['rows']=[r for r in plan['rows'] if r['job_id']==self.only_job_id]
             self.destination_choice.clear();seen=set()
@@ -73,9 +126,12 @@ class DownloadLibraryMove(QDialog):
                 if scope not in seen:self.destination_choice.addItem(d['title']+f' / Season {d["season"]}',d);seen.add(scope)
             for d in plan.get('indexed_staging',[]):
                 if d['fid'] not in {scope[0] for scope in seen}:self.destination_choice.addItem(d['title']+' / Indexed files in Downloads',d)
-            choice=self.destination_choice.currentData() or {};self.choose_button.setEnabled(bool(choice.get('id')));self.other_button.setEnabled(bool(choice.get('fid')))
-            self.plan=plan;self.move_model.beginResetModel();self.move_model.rows=plan['rows'];self.move_model.endResetModel();self.note.setText(f'{len(plan["rows"])} verified files → {plan["root"]}');self.move_button.setText(f'Move {len(plan["rows"])} files');self.move_button.setEnabled(bool(plan['rows']));self.status.setText('\n'.join(plan['notes']) or 'Destination selected. Review the files, then choose Move.')
-        start(self,lambda:download_library.preview(self.plan['root'],self.folder_overrides),ready)
+            self.choice_changed()
+            self.plan=plan;self.move_model.beginResetModel();self.move_model.rows=plan['rows']+plan.get('pending',[]);self.move_model.endResetModel()
+            for index,row in enumerate(self.move_model.rows):
+                if row['job_id']==selected:self.table.selectRow(index);break
+            self.verification_selection_changed();self.note.setText(f'{len(plan["rows"])} verified files → {plan["root"]}');self.move_button.setText(f'Move {len(plan["rows"])} files');self.move_button.setEnabled(bool(plan['rows']));self.status.setText('\n'.join(plan['notes']) or ('Select a download to see what it needs before moving.' if plan.get('pending') else 'Review the files, then choose Move.'))
+        start(self,lambda:download_library.preview(self.plan['root'],self.folder_overrides,include_adult=self.plan.get('include_adult',True),only_job_id=self.only_job_id,refresh=recheck),ready)
     def open_episode_mover(self):
         if self._worker:return
         choice=self.destination_choice.currentData() or {}
@@ -93,7 +149,7 @@ class DownloadLibraryMove(QDialog):
         worker=IOTask(lambda:download_library.move(self.plan,worker.isInterruptionRequested));self._worker=worker;self._apply_worker=worker;track(worker)
         from app.ui.components.operation_progress import watch
         watch(self, worker, 'Moving completed downloads to the library', major=True)
-        self.choice_changed()
+        self.choice_changed();self.verification_selection_changed()
         def ready(message):
             if not sip.isdeleted(self):
                 self.status.setText(message)
@@ -101,7 +157,7 @@ class DownloadLibraryMove(QDialog):
                 from app.ui.downloads import monitor
                 monitor().changed.emit()
         def done():
-            if not sip.isdeleted(self):self.stop.setEnabled(False);self._worker=None;self._apply_worker=None;self.move_button.setEnabled(getattr(self,'_retry_ready',False));self.choice_changed()
+            if not sip.isdeleted(self):self.stop.setEnabled(False);self._worker=None;self._apply_worker=None;self.move_button.setEnabled(getattr(self,'_retry_ready',False));self.choice_changed();self.verification_selection_changed()
             worker.deleteLater()
         worker.succeeded.connect(ready);worker.failed.connect(lambda message:ready('Review and retry: '+message));worker.finished.connect(done);worker.start()
     def refresh_home_style(self):

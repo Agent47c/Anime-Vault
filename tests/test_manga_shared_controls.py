@@ -1,5 +1,8 @@
 """All Manga workflows inherit the same master control states lazily."""
 import unittest
+from unittest.mock import patch
+from PyQt5.QtCore import QDynamicPropertyChangeEvent,QEvent
+from PyQt5.QtGui import QShowEvent
 from PyQt5.QtWidgets import QWidget,QVBoxLayout,QPushButton,QComboBox,QLineEdit,QGraphicsDropShadowEffect
 from PyQt5.QtTest import QTest
 import test_ui_regressions as support
@@ -21,6 +24,22 @@ class SharedControlTests(unittest.TestCase):
         for control in (button,combo,edit):box.addWidget(control)
         host.show();self.addCleanup(host.deleteLater);QTest.qWait(20)
         return host,button,combo,edit
+
+    def test_filter_requires_a_property_event_before_reading_its_name(self):
+        from app.ui.manga_controls import MangaControls
+
+        class UnexpectedWrapper(QShowEvent):
+            def type(self):
+                return QEvent.DynamicPropertyChange
+
+        controls = MangaControls(self.app)
+        button = QPushButton()
+        with patch.object(controls,'apply') as apply:
+            self.assertFalse(controls.eventFilter(button,UnexpectedWrapper()))
+            apply.assert_not_called()
+            controls.eventFilter(button,QDynamicPropertyChangeEvent(b'rated'))
+            controls.eventFilter(button,QShowEvent())
+            self.assertEqual(apply.call_count,2)
 
     def test_lazy_controls_share_material_and_reuse_effect(self):
         apply_theme(self.app,'manga_light');host,button,combo,edit=self.surface()

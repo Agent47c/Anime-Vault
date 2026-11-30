@@ -10,6 +10,43 @@ from app.core import identity
 from app.core.season_paths import season_folder_name
 
 
+class EpisodeAssignmentError(ValueError):
+    """Verified torrent contents still need explicit episode bindings."""
+
+
+def needs_episode_assignment(job):
+    if job.get('indexed') or job.get('assignment_version')!=1:return False
+    return job.get('assignment_required',False) or any(
+        marker in (job.get('status') or '') for marker in (
+            'Confirm each file’s episode assignment', 'An episode assignment is required',
+            'The file assignments differ', 'Several videos cover the same episode'))
+
+
+def selected_pack_files(job):
+    from app.config import VIDEO_EXTENSIONS
+    selected=job.get('selected_files')
+    indices=set(selected) if selected is not None else None
+    return {str(Path(entry['name'])):i for i,entry in enumerate(job.get('download_files') or [])
+            if (i in indices if indices is not None else entry.get('priority',1)>0)
+            and not entry.get('padding') and Path(entry['name']).suffix.lower() in VIDEO_EXTENSIONS}
+
+
+def pack_episode_suggestions(job, files):
+    from app.core.parser import extract_episode_numbers
+    keys=job.get('episode_keys') or []
+    source=job.get('source_episodes') or []
+    known={n:int(key.rsplit(':',1)[1]) for n,key in zip(source,keys)} if len(source)==len(keys) else {}
+    bindings={str(Path(name)):values for name,values in (job.get('file_bindings') or {}).items()}
+    suggestions={}
+    for name in files:
+        if name in bindings:
+            suggestions[name]=[int(key.rsplit(':',1)[1]) for key in bindings[name]]
+            continue
+        numbers=extract_episode_numbers(Path(name).name)
+        suggestions[name]=[known[n] for n in numbers if n in known] if known else numbers
+    return suggestions
+
+
 def release_context(fid, provider_id=None, title=None):
     seasons=[s for s in db.get_series_seasons(fid) if not (s.get('local_scan_key') or '').startswith('download:')]
     if provider_id is not None:seasons=[s for s in seasons if s.get('anilist_id')==provider_id]
@@ -98,14 +135,14 @@ def register(item, files):
                 if numbers and all(n in confirmed for n in numbers):
                     bindings[str(file.relative_to(base))]=[confirmed[n] for n in numbers]
     if len(files) != 1 and not bindings:
-        raise ValueError('This torrent contains multiple videos. Confirm each file’s episode assignment before indexing.')
+        raise EpisodeAssignmentError('This torrent contains multiple videos. Confirm each file’s episode assignment before indexing.')
     assignments = [(p, bindings.get(str(p.relative_to(base)))) for p in files] if bindings else [(files[0], keys)]
     if any(not ks for _, ks in assignments):
-        raise ValueError('An episode assignment is required for every downloaded video.')
+        raise EpisodeAssignmentError('An episode assignment is required for every downloaded video.')
     if {k for _, ks in assignments for k in ks} != set(keys):
-        raise ValueError('The file assignments differ from the confirmed episodes.')
+        raise EpisodeAssignmentError('The file assignments differ from the confirmed episodes.')
     if sum(len(ks) for _,ks in assignments)!=len(keys):
-        raise ValueError('Several videos cover the same episode. Review the file assignments.')
+        raise EpisodeAssignmentError('Several videos cover the same episode. Review the file assignments.')
     with closing(db.get_connection()) as conn, conn:
         existing = [conn.execute('SELECT file_id FROM file_locations WHERE path_key=?', (identity.path_key(p),)).fetchone() for p, _ in assignments]
         if any(existing):

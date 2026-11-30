@@ -62,6 +62,9 @@ class SettingsPage(QWidget):
         for n,button in enumerate(self.section_buttons):button.setChecked(n==index)
         if index==3:self._load_player_icons()
 
+    def show_mobile_connection(self):
+        self.tabs.setCurrentWidget(self.mobile_connection_scroll)
+
     def _load_player_icons(self):
         if getattr(self,'_player_icons_requested',False):return
         self._player_icons_requested=True
@@ -201,6 +204,13 @@ class SettingsPage(QWidget):
             index = self.tabs.addTab(scroll, caption.replace('&','&&'))
             self.tabs.setTabToolTip(index, caption)
         layout.addWidget(self.tabs, 1)
+
+        from app.ui.pages.mobile_connection_settings import MobileConnectionSettings
+        mobile_panel, mobile_box = self._panel('Mobile Connection')
+        mobile_column = self._tab_layouts['Mobile Connection']
+        mobile_column.insertWidget(0, mobile_panel)
+        self.mobile_connection_scroll = self.tabs.widget(self.tabs.count()-1)
+        self.mobile_connection = MobileConnectionSettings(self, mobile_box)
 
         panel, box = self._panel("Appearance and accessibility")
         self.theme_combo = QComboBox()

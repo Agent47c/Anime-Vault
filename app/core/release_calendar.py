@@ -7,10 +7,10 @@ from app import db
 KEY = 'release_calendar.v1'
 
 
-def library_owners():
+def library_owners(*, include_adult=None):
     """Include official cached sequels without requiring a downloaded season row."""
     owners={};related={}
-    for record in db.get_all_franchises():
+    for record in db.get_all_franchises(include_adult=include_adult):
         fid=record['id'];title=record['display_title']
         if record.get('anilist_id'):owners[record['anilist_id']]=(fid,title,None)
         try:media=json.loads(record.get('metadata_json') or '{}') or {}

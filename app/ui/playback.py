@@ -2,6 +2,7 @@
 from PyQt5.QtCore import QObject,QTimer,QEvent,Qt,pyqtSignal
 from PyQt5.QtWidgets import QApplication,QLineEdit,QTextEdit,QPlainTextEdit,QAbstractButton,QComboBox,QAbstractItemView,QAbstractSpinBox
 from app.core import playback as service
+from app.core.adult_content import is_adult_unlocked
 from app.ui.io_task import IOTask,track
 
 
@@ -10,14 +11,19 @@ class PlaybackMonitor(QObject):
     notice=pyqtSignal(str)
     def __init__(self):
         super().__init__(QApplication.instance());self.worker=None;self.state={};self.closing=False;self._revision=-1;self._last_path=None;self._toggle_pending=False
+        self._adult_visible=is_adult_unlocked()
         self.timer=QTimer(self);self.timer.setInterval(1000);self.timer.timeout.connect(self.check);self.timer.start()
         QApplication.instance().aboutToQuit.connect(self.close)
     def check(self):
         if self.closing or self.worker:return
         if not service.active() and self._revision==service.revision():return
+        adult_visible=is_adult_unlocked()
+        if adult_visible != self._adult_visible:
+            self._adult_visible=adult_visible
+            self._last_path=None
         self._revision=service.revision()
         def prepare():
-            state=service.poll();path=state.get('path')
+            state=service.poll(include_adult=adult_visible);path=state.get('path')
             if path and path!=self._last_path:
                 from app import db
                 from app.config import COVERS_DIR
@@ -30,9 +36,15 @@ class PlaybackMonitor(QObject):
                 self._last_path=path
             return state
         worker=IOTask(prepare);self.worker=worker;track(worker)
-        def ready(state):self.state=state;self.changed.emit(state)
+        def ready(state):
+            if adult_visible == is_adult_unlocked():
+                self.state=state;self.changed.emit(state)
+            else:self._revision=-1
         worker.succeeded.connect(ready);worker.failed.connect(self.notice.emit)
         worker.finished.connect(lambda:self._finished(worker));worker.start()
+    def refresh_visibility(self):
+        self._revision=-1
+        self.check()
     def _finished(self,worker):
         if self.worker is worker:self.worker=None
         worker.deleteLater()

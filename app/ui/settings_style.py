@@ -15,6 +15,7 @@ SECTION_NAMES = {
     'Database & Backup': 'Database & Backups',
     'Naming & Organization': 'File Naming & Organization',
     'Metadata & AniList': 'Metadata & Adult Access',
+    'Mobile Connection': 'Mobile Connection',
 }
 
 
@@ -160,14 +161,14 @@ def apply_layout(page):
     columns.addWidget(page.tabs,1);page.tabs.show();page.settings_scroll=page.tabs.currentWidget()
     page.section_targets=[];page.section_buttons=[]
     from app.ui.icons import icon
-    icons=['settings','organizer','updates','play','downloads','storage','organizer','updates']
+    icons=['settings','organizer','updates','play','downloads','storage','organizer','updates','phone']
     for n,(name,column) in enumerate(page._tab_layouts.items()):
         label=SECTION_NAMES[name]
         old_scroll=page.tabs.widget(n);group=old_scroll.widget();column.setContentsMargins(0,0,8,0);page.section_targets.append(group)
         button=QPushButton(label.replace('&','&&'));button.setCheckable(True);button.setChecked(n==0);button.setIcon(icon(icons[n],colors()['coral'] if n==0 else colors()['muted']));button.setMinimumHeight(44);button.setCursor(Qt.PointingHandCursor);button.setAccessibleName(label);button.clicked.connect(lambda checked=False,i=n:page.tabs.setCurrentIndex(i) if page.tabs.currentIndex()!=i else page._show_settings_section(i));navbox.addWidget(button);page.section_buttons.append(button)
         button.setProperty('settingsSection',True)
     for button in page.section_buttons:navbox.removeWidget(button)
-    for caption,indices in [('CORE SYSTEM',(0,1,6,7)),('AUTOMATION & INGESTION',(2,4,3)),('MAINTENANCE',(5,))]:
+    for caption,indices in [('CORE SYSTEM',(0,1,6,7,8)),('AUTOMATION & INGESTION',(2,4,3)),('MAINTENANCE',(5,))]:
         heading=QLabel(caption);heading.setObjectName('settings_hint');navbox.addSpacing(10);navbox.addWidget(heading)
         for index in indices:navbox.addWidget(page.section_buttons[index])
     navbox.addStretch()

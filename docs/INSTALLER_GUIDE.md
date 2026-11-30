@@ -2,7 +2,7 @@
 
 ## Installation and data locations
 
-- Choose the program folder during setup. The default is `C:\Program Files\Anime Vault`, and upgrades suggest the previous location.
+- Choose the program folder on first install. The default is `C:\Program Files\Anime Vault`. Setup upgrades a detected installation in its existing folder.
 - The installed database defaults to `%LOCALAPPDATA%\AnimeVault\library.db`. The same profile folder contains the app's caches, settings, backups, and logs.
 - To use a custom profile folder, set the Windows user environment variable `ANIMEVAULT_DATA_DIR` to an absolute, writable path before launching. This directs the app to the selected folder. To bring existing data over, restore a backup from inside the app.
 
@@ -64,7 +64,7 @@ build virtual environment, and install the official Inno Setup compiler:
 python build_exe.py --installer --iscc "C:\path\to\ISCC.exe"
 ```
 
-Output: `dist\installer\AnimeVault-Setup-1.0.0-windows-x64.exe`, plus a SHA-256 file.
+Output: `dist\installer\AnimeVault-Setup-<version>-windows-x64.exe`, plus a SHA-256 file.
 The payload is a one-folder application inside a single setup EXE, avoiding
 one-file extraction on every app launch. Resources are bundled separately from
 writable user data.

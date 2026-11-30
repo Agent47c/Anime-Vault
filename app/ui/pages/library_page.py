@@ -26,6 +26,7 @@ from PyQt5.QtGui import QFont, QPainter, QColor, QLinearGradient, QPixmap, QPain
 from PyQt5.QtCore import QSize, Qt, pyqtSignal, QRectF, QSettings, QTimer
 
 from app import db
+from app.core.adult_content import is_adult_unlocked
 from app.config import (
     COVERS_DIR, get_last_streaming_url, get_last_franchise_id, get_last_episode_path,
     is_offline, launch_video_file,
@@ -204,7 +205,13 @@ class HeroResumeCard(QFrame):
                 painter.drawArc(QRectF(x + 18 - radius, h - radius, 2 * radius, 2 * radius), 0, 180 * 16)
         painter.end()
 
-    def _last_local_episode(self):
+    def _last_local_episode(self, adult_visible):
+        from app.core.playback import last_progress
+        saved = last_progress(include_adult=adult_visible)
+        if saved and Path(saved["path"]).is_file():
+            record = db.get_franchise(saved["fid"])
+            if record and (adult_visible or not record.get("is_adult")):
+                return record, saved["path"]
         episode = get_last_episode_path()
         if not episode or not Path(episode).is_file():
             return None, None
@@ -217,7 +224,7 @@ class HeroResumeCard(QFrame):
                 if any(os.path.normcase(os.path.abspath(folder / name)) == key
                        for name in json.loads(season["video_files_json"] or "[]")):
                     record = db.get_franchise(season["franchise_id"])
-                    if record:
+                    if record and (adult_visible or not record.get("is_adult")):
                         return record, episode
         return None, None
 
@@ -234,14 +241,21 @@ class HeroResumeCard(QFrame):
 
     def refresh(self):
         """Keep the banner and playback action attached to the same anime."""
-        record, episode = self._last_local_episode()
+        adult_visible = is_adult_unlocked()
+        record, episode = self._last_local_episode(adult_visible)
         if not record:
             fid = get_last_franchise_id()
             record = db.get_franchise(fid) if fid else None
+            if record and not adult_visible and record.get("is_adult"):
+                record = None
         if not record:
             records = db.get_all_franchises(sort_by="total_size_bytes", sort_order="DESC")
             record = records[0] if records else None
         if not record:
+            self.current_fid = None
+            self._resume_episode = None
+            self._banner = QPixmap()
+            self._scaled_banner_size = None
             self.hide()
             return
         self.current_fid = record["id"]
@@ -685,6 +699,10 @@ class LibraryPage(QWidget):
             day.download_state('Series '+first['label'] if first else '',first['progress'] if first else None)
 
     def apply_playback(self,state):
+        record=state.get('record')
+        if record and record.get('is_adult') and not is_adult_unlocked():
+            self._home_playback={}
+            return
         self._home_playback=state
         if not self.isVisible():return
         if state.get('record') and state.get('path'):self.hero_card.present_session(state['record'],state['path'],state.get('banner'),state.get('available',True))

@@ -79,7 +79,7 @@ class TabNavigationMemoryTests(unittest.TestCase):
         from types import SimpleNamespace
         folder = Path(self.temp.name)
         item = dict(id='job', library_destination=str(folder/'old'), root=str(folder), destination=str(folder/'staging'))
-        page = SimpleNamespace(items=[item], selected=lambda:item, status=QLabel())
+        page = SimpleNamespace(visible_items=lambda:[item], selected=lambda:item, status=QLabel())
         with patch('app.ui.pages.downloads_page.QDesktopServices.openUrl', return_value=True) as opener:
             DownloadsPage.open_folder(page, False)
             self.assertEqual(Path(opener.call_args.args[0].toLocalFile()).resolve(), folder.resolve())
@@ -94,3 +94,15 @@ class TabNavigationMemoryTests(unittest.TestCase):
         with patch('app.ui.pages.downloads_page.downloads.settings', return_value={'destination':self.temp.name}), patch('app.ui.pages.downloads_page.QDesktopServices.openUrl', return_value=True) as opener:
             DownloadsPage.open_folder(page)
             self.assertEqual(Path(opener.call_args.args[0].toLocalFile()).resolve(), Path(self.temp.name).resolve())
+
+    def test_open_folder_uses_the_nested_video_directory(self):
+        from app.ui.pages.downloads_page import DownloadsPage
+        from types import SimpleNamespace
+        root=Path(self.temp.name)/'Series-jobid'
+        staging=root/'Season 01';nested=staging/'Original season pack';nested.mkdir(parents=True)
+        video=nested/'Episode 01.mkv';video.write_bytes(b'video')
+        item=dict(id='job',root=str(root),destination=str(staging),download_files=[dict(name=video.relative_to(staging).as_posix())])
+        page=SimpleNamespace(selected=lambda:item,status=QLabel())
+        with patch('app.ui.pages.downloads_page.QDesktopServices.openUrl',return_value=True) as opener:
+            DownloadsPage.open_folder(page)
+        self.assertEqual(Path(opener.call_args.args[0].toLocalFile()).resolve(),nested.resolve())

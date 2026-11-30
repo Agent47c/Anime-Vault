@@ -45,6 +45,7 @@ class HomeHeader(QFrame):
         menu.add_item('Add anime',host._open_custom_entry_dialog,'plus')
         menu.add_item('Import watched TXT list',host._open_watched_import_dialog,'import','Ctrl+I')
         menu.add_item('Settings',lambda:host._on_nav_clicked(4),'settings')
+        menu.add_item('Mobile Connection',lambda:host._open_mobile_connection(),'phone')
         menu.addSeparator();self.collections={}
         for title,key in [('Watching','WATCHING'),('Watched','WATCHED'),('Plan to watch','PLAN_TO_WATCH'),('Dropped','DROPPED'),('Watched, removed','WATCHED_REMOVED')]:
             action=menu.add_item(title,lambda checked=False,k=key:host._on_collection_clicked(k),'check' if key=='WATCHED' else 'library');self.collections[key]=(title,action)

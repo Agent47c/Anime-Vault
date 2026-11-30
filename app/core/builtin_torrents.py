@@ -58,12 +58,14 @@ def safe_files(info):
                         *('COM'+str(n) for n in range(1,10)), *('LPT'+str(n) for n in range(1,10))}
                     for p in parts)):
             raise ValueError('Unsafe torrent filename. No files were selected for download.')
-        if files.file_flags(i) & lt.file_storage.flag_symlink:
+        flags = files.file_flags(i)
+        if flags & lt.file_storage.flag_symlink:
             raise ValueError('Torrent symlinks are not supported.')
         if name.casefold() in seen:
             raise ValueError('Torrent filenames collide on Windows.')
         seen.add(name.casefold())
-        result.append({'index':i,'name':name,'size':files.file_size(i)})
+        result.append({'index':i,'name':name,'size':files.file_size(i),
+                       'padding':bool(flags & lt.file_storage.flag_pad_file)})
     return result
 
 
@@ -171,7 +173,7 @@ class Engine:
                 if any(type(i) is not int or i < 0 or i >= len(entries) for i in indices):
                     raise ValueError('Invalid torrent file selection.')
                 for i in indices:
-                    priorities[i] = 4
+                    if not entries[i]['padding']:priorities[i] = 4
             handle.prioritize_files(priorities)
             handle.unset_flags(self.lt.torrent_flags.upload_mode)
             if item.get('selection_confirmed') and item.get('desired') == 'running' and (self.seed or not item.get('indexed')):
@@ -209,7 +211,7 @@ class Engine:
         # Native priority changes are asynchronous. Completion decisions must
         # use the durable selection, never the previous native priority list.
         selected=item.get('selected_files')
-        priorities=[4 if item.get('selection_confirmed') and (selected is None or i in selected) else 0 for i in range(len(entries))]
+        priorities=[4 if not entry['padding'] and item.get('selection_confirmed') and (selected is None or i in selected) else 0 for i,entry in enumerate(entries)]
         for entry in entries:
             i=entry['index']
             entry.update(priority=priorities[i],progress=(progress[i]/entry['size'] if entry['size'] else 1))
@@ -310,13 +312,13 @@ class EngineClient:
         finally:
             self.responses.put({'error':'Built-in engine stopped. Your files are kept; restart the app to recover downloads.'})
 
-    def call(self,command,**values):
+    def call(self,command,*,timeout=20,**values):
         import json,struct,queue
         try:
             payload=json.dumps(dict(command=command,**values)).encode('utf-8')
             self.process.stdin.write(struct.pack('<I',len(payload))+payload)
             self.process.stdin.flush()
-            result=self.responses.get(timeout=20)
+            result=self.responses.get(timeout=timeout)
         except (OSError,ValueError,queue.Empty) as error:
             self.process.kill();self.process.wait(timeout=5)
             raise ValueError('Built-in engine is unavailable. Restart Anime Vault to recover downloads.') from error
@@ -329,14 +331,28 @@ class EngineClient:
     def snapshot(self,item): return self.call('snapshot',item=item)
     def save(self): self.call('save')
     def recheck(self,item): self.call('recheck',item=item)
-    def close(self):
+
+    def stop_unresponsive(self):
+        """Interrupt an active pipe request by stopping only this private child."""
         if self.process.poll() is None:
-            try: self.call('close')
+            try:
+                self.process.kill()
+            except OSError:
+                if self.process.poll() is None:
+                    raise
+
+    def close(self):
+        from subprocess import TimeoutExpired
+
+        if self.process.poll() is None:
+            try: self.call('close',timeout=12)
             finally:
                 try: self.process.wait(timeout=2)
-                except Exception: self.process.kill();self.process.wait(timeout=1)
+                except TimeoutExpired: self.stop_unresponsive();self.process.wait(timeout=2)
         self.reader.join(timeout=1)
-        for stream in (self.process.stdin,self.process.stdout):
+        # A reader still unwinding cannot hold shutdown in a blocking close().
+        streams = (self.process.stdin,) if self.reader.is_alive() else (self.process.stdin,self.process.stdout)
+        for stream in streams:
             try: stream.close()
             except OSError: pass  # A crashed Windows child can leave a broken pipe.
 
@@ -375,3 +391,9 @@ def shutdown():
             _engine.close()
         finally:
             _engine=None
+
+
+def stop_unresponsive():
+    engine = _engine
+    if engine is not None:
+        engine.stop_unresponsive()

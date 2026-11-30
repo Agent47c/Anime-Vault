@@ -66,9 +66,9 @@ def progress_values(item):
     return max(0,min(1,value)) if math.isfinite(value) else 0,done,total
 
 
-def check_completed_files(item):
+def check_completed_files(item, *, force=False):
     if not (item.get('indexed') or item.get('status')=='Indexed') or not item.get('verified_files'): return
-    if time.time()-item.get('integrity_checked',0)<30: return
+    if not force and time.time()-item.get('integrity_checked',0)<30: return
     item['integrity_checked']=time.time()
     missing=[]
     for file in item['verified_files']:
@@ -90,10 +90,23 @@ def check_completed_files(item):
     item['integrity_error']='Completed files are missing, inaccessible, or changed. Reconnect the drive or retry the transfer.' if missing else ''
 
 
-def snapshot():
+def classify_adult_transfers(items):
+    """Backfill existing transfers and retain the tag if the library entry is removed."""
+    if not items:return
+    from app import db
+    from contextlib import closing
+    tagged={item['fid'] for item in items if item.get('fid') is not None and item.get('is_adult')}
+    with closing(db.get_connection()) as conn:
+        adult_ids=tagged | {row[0] for row in conn.execute('SELECT id FROM franchises WHERE is_adult=1')}
+    for item in items:
+        if item.get('fid') in adult_ids:item['is_adult']=True
+
+
+def snapshot(*, recheck_files=False):
     with service._lock:
         items=service.jobs()
-        for item in items:check_completed_files(item)
+        classify_adult_transfers(items)
+        for item in items:check_completed_files(item,force=recheck_files)
         service._save_jobs(items)
         return items
 
@@ -171,6 +184,11 @@ def action(identifier,command):
             service._save_jobs(items)
             return 'Download completed. Seeding stopped; all files were kept.'
         if item.get('library_moved') and command not in ('remove','stop'):raise ValueError('These files are in the library. Open their anime details to play or repair them.')
+        if command=='retry':
+            from app.core.download_assignment import needs_episode_assignment
+            if needs_episode_assignment(item):raise ValueError('Confirm the episode assignments in Move completed to library before retrying.')
+        if command=='retry' and item.get('indexed') and item.get('library_move_error'):
+            raise ValueError('These files finished downloading. Choose Move completed to library to review and retry their move.')
         if item.get('engine')!='builtin':
             if command=='retry': return retry_external(item)
             if command not in ('remove','stop'):

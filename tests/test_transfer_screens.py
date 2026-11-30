@@ -56,6 +56,26 @@ class TransferScreenTests(unittest.TestCase):
             labels={b.text() for b in page.findChildren(QPushButton)}
             for label in ('Pause all','Clear completed','Choose files','Stop','Retry','More','Refresh'):self.assertIn(label,labels)
             page.hide();page.timer.stop();page.deleteLater()
+
+    def test_adult_transfers_are_tagged_hidden_and_restored_without_removing_jobs(self):
+        mature=db.upsert_franchise(dict(display_title='Adult transfer fixture',is_adult=1))
+        download_queue.service._save_jobs([self.job('ordinary',fid=self.fid),self.job('adult',fid=mature)])
+        items=download_queue.snapshot()
+        self.assertTrue(download_queue.service.jobs()[1]['is_adult'])
+        db.set_state('adult_lock.unlocked','0')
+        with patch.object(DownloadsPage,'refresh'):
+            page=DownloadsPage()
+        self.addCleanup(page.deleteLater)
+        page.loaded(items)
+        self.assertEqual([r['id'] for r in page.model.rows],['ordinary'])
+        db.set_state('adult_lock.unlocked','1');page.apply_preferences()
+        self.assertEqual([r['id'] for r in page.model.rows],['ordinary','adult'])
+        self.assertTrue(page.model.index(1,0).data(Qt.DisplayRole).startswith('18+'))
+        page.table.selectRow(1)
+        db.set_state('adult_lock.unlocked','0');page.apply_preferences()
+        self.assertEqual([r['id'] for r in page.model.rows],['ordinary'])
+        self.assertIsNone(page.selected())
+        self.assertEqual([r['id'] for r in download_queue.service.jobs()],['ordinary','adult'])
     def test_updates_sort_and_batch_choices_keep_notes_and_per_anime_restore(self):
         second=db.upsert_franchise({'display_title':'A second anime','user_notes':'Keep me'})
         db.publish_updates(self.fid,'Season 2 announced | Movie announced');db.publish_updates(second,'Episode 2 airing soon')

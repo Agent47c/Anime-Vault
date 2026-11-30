@@ -110,6 +110,37 @@ class MagnetCaptureTests(unittest.TestCase):
     def test_bad_extension_id_does_not_register(self):
         with self.assertRaises(ValueError): bridge.register('not-an-extension-id')
 
+    def test_installed_bridge_migrates_legacy_launcher_to_profile_copy(self):
+        install = db.DATA_DIR / 'Installed Anime Vault'
+        bundled = install / 'bridge' / bridge.HOST_EXE
+        bundled.parent.mkdir(parents=True)
+        bundled.write_bytes(b'test packaged bridge')
+        desktop = install / 'AnimeVault.exe'
+        profile = db.DATA_DIR / 'chrome-bridge'
+        profile.mkdir()
+        manifest = profile / 'host.json'
+        manifest.write_text('{}', encoding='utf-8')
+        launcher = profile / 'host.cmd'
+        launcher.write_text(f'"{desktop}" --native-magnet-host %*\n', encoding='utf-8')
+        self.connect()
+
+        with patch.object(bridge.sys, 'platform', 'win32'), \
+             patch.object(bridge.sys, 'frozen', True, create=True), \
+             patch.object(bridge.sys, 'executable', str(desktop)):
+            bridge.refresh_installed_launcher()
+            from app import __version__
+            cached = profile / __version__ / bridge.HOST_EXE
+            self.assertEqual(cached.read_bytes(), bundled.read_bytes())
+            command = launcher.read_text(encoding='utf-8')
+            self.assertIn(f'"{cached}" "--desktop" "{desktop}" %*', command)
+            self.assertNotIn('--native-magnet-host', command)
+            with patch('app.instance_lock.profile_instance_lock') as lock, \
+                 patch.object(bridge.subprocess, 'Popen') as launch:
+                lock.return_value.tryLock.return_value = True
+                bridge.launch_desktop(desktop)
+                self.assertEqual(launch.call_args.args[0], [str(desktop), '--from-browser'])
+                self.assertEqual(launch.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+
     def test_existing_desktop_is_not_launched_twice(self):
         with patch('app.instance_lock.profile_instance_lock') as lock,patch.object(bridge.subprocess,'Popen') as launch:
             lock.return_value.tryLock.return_value=False

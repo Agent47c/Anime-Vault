@@ -46,7 +46,7 @@ prepare_windowed_logging()
 
 from PyQt5.QtWidgets import QApplication
 from app.ui.components.message_boxes import AppMessageBox as QMessageBox
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
 
 from app import db
 from app import __version__
@@ -55,6 +55,10 @@ from app.config import get_theme
 from app.ui.theme import apply_theme
 from app.ui.main_window import MainWindow
 from app.api import server
+
+
+class MobileEvents(QObject):
+    imported = pyqtSignal(int)
 
 
 def main():
@@ -115,6 +119,11 @@ def main():
     initialize_session()
     from app.startup import hold_installer_mutex
     hold_installer_mutex()
+    from app.core.chrome_bridge import refresh_installed_launcher
+    try:
+        refresh_installed_launcher()
+    except OSError as error:
+        print(f'Could not update the Chrome bridge launcher: {error}', file=sys.stderr)
     server.start_server()
 
     # 5. Apply visual theme (dark by default)
@@ -126,6 +135,34 @@ def main():
     window.show()
 
     # 7. Ensure clean server shutdown on exit
+    from app.api.mobile import MobileListener
+    from app.ui.artwork import artwork_loader
+
+    def refresh_mobile_import(fid):
+        window._on_release_imported()
+        record = db.get_franchise(fid)
+        if record:
+            artwork_loader().request(record, allow_network=True)
+
+    mobile_events = MobileEvents(window)
+    mobile_events.imported.connect(refresh_mobile_import, Qt.QueuedConnection)
+    mobile_listener = MobileListener(mobile_events.imported.emit)
+    mobile_panel = window.settings_page.mobile_connection
+
+    def apply_mobile_settings(settings, *, persist=True):
+        try:
+            mobile_listener.configure(settings, persist=persist)
+        except (ValueError, OSError) as error:
+            mobile_panel.report_connection(mobile_listener.settings)
+            mobile_panel.status.setText(f'Could not apply mobile settings. {error}')
+        else:
+            mobile_panel.report_connection(settings)
+            mobile_panel.status.clear()
+
+    mobile_panel.apply_requested.connect(apply_mobile_settings)
+    if mobile_panel.initial_settings.enabled:
+        apply_mobile_settings(mobile_panel.initial_settings, persist=False)
+    app.aboutToQuit.connect(mobile_listener.close)
     app.aboutToQuit.connect(server.stop_server)
 
     # 8. Start main GUI event loop
