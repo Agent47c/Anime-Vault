@@ -99,7 +99,7 @@ class PotPlayerPlaybackTests(unittest.TestCase):
             self.assertEqual(state["duration"], 1200.0)
             self.assertFalse(state["paused"])
             self.assertTrue(state["active"])
-            mock_save.assert_called_with([42], 300.0, 1200.0)
+            mock_save.assert_called_with([42], 300.0, 1200.0, session=None, sequence=1)
 
     def test_potplayer_toggle(self):
         fake_process = Mock()

@@ -45,10 +45,14 @@ class WorkflowTests(unittest.TestCase):
 
     def test_close_is_blocked_while_task_runs(self):
         window = Mock()
+        window._exit_ready = False
+        window._restore_restart_required = False
+        window._shutdown_pending = False
         window._active_task_page.return_value = object()
         event = Mock()
         MainWindow.closeEvent(window, event)
         event.ignore.assert_called_once()
+        window._active_task_page.assert_called_once_with(protect_only=True)
         window._cleanup_and_exit.assert_not_called()
 
     def test_admin_preference_can_be_enabled_and_disabled(self):

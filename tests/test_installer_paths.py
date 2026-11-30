@@ -91,6 +91,6 @@ class InstallerPathTests(unittest.TestCase):
         self.assertIn("RegQueryStringValue(RootKey, UninstallKey, 'Inno Setup: App Path'", setup)
         self.assertIn('ContainsAnimeVault(WizardDirValue)', setup)
         self.assertIn("FileExists(AddBackslash(Directory) + 'AnimeVault.exe')", setup)
-        self.assertIn("InstallMode.Add('Update the existing installation')", setup)
-        self.assertIn("InstallMode.Add('Choose an installation folder')", setup)
+        self.assertIn("Result := (PageID = wpSelectDir) and (ExistingDirectory <> '');", setup)
+        self.assertIn("CompareText(RemoveBackslashUnlessRoot(WizardDirValue), RemoveBackslashUnlessRoot(ExistingDirectory))", setup)
         self.assertIn('WizardForm.DirEdit.Text := ExistingDirectory', setup)
